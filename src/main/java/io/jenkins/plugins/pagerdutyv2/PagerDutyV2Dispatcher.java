@@ -92,7 +92,14 @@ final class PagerDutyV2Dispatcher {
             throws IOException {
         Result result = run.getResult();
         if (result == null) {
-            return; // build still in progress; nothing to do
+            // A freestyle build has its result before its post-build actions run, so only a Pipeline
+            // calling pagerDutyV2Notifier gets here. Its build has no result until something sets
+            // one. Reading that as SUCCESS would resolve the incident from the finally block of a
+            // failing build, so nothing is sent, but the build log says why.
+            listener.getLogger()
+                    .println("[pagerduty-v2] The build has no result yet, so there is nothing to send. In a Pipeline, "
+                            + "call pagerDutyV2Notifier from a post section or after setting currentBuild.result.");
+            return;
         }
 
         PagerDutyV2GlobalConfiguration cfg = PagerDutyV2GlobalConfiguration.get();
