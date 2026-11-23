@@ -57,8 +57,13 @@ public final class PagerDutyV2RunAction implements RunAction2 {
     /**
      * Whether the trigger went to the sandbox integration. The incident lives there, so its resolve
      * has to use the same routing key, whatever the job's sandbox setting says by then.
+     *
+     * <p>Null in a record written before 1.2.0, which did not record it. Those versions resolved
+     * with the job's current sandbox setting, so {@link PagerDutyV2Dispatcher#routingKeyThatOpened}
+     * still does that for them. Every record written since has the element, so null also marks a
+     * record as one that may need migrating.
      */
-    private boolean sandbox;
+    private Boolean sandbox;
 
     /**
      * Legacy field: full trigger body JSON including {@code routing_key}.
@@ -118,7 +123,12 @@ public final class PagerDutyV2RunAction implements RunAction2 {
     }
 
     public boolean isSandbox() {
-        return sandbox;
+        return Boolean.TRUE.equals(sandbox);
+    }
+
+    /** Whether the record says which integration the trigger went to; false for one from before 1.2.0. */
+    boolean recordsWhichKeyOpenedIt() {
+        return sandbox != null;
     }
 
     public void markResolved() {

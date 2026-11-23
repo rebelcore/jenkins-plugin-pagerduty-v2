@@ -171,7 +171,7 @@ public final class PagerDutyV2Step extends Step {
 
             // The step triggers with the primary key only, but the resolve follows whatever key the
             // incident's trigger recorded, exactly as the post-build action does.
-            Secret resolveKey = PagerDutyV2Dispatcher.routingKeyThatOpened(openAction, cfg);
+            Secret resolveKey = PagerDutyV2Dispatcher.routingKeyThatOpened(openAction, cfg, false);
             if (resolveKey == null) {
                 PagerDutyV2Dispatcher.logResolveKeyMissing(openAction, listener);
                 return null;

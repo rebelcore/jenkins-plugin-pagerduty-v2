@@ -217,7 +217,7 @@ final class PagerDutyV2Dispatcher {
         }
 
         if (c.resolveOnBackToNormal && openAction != null && Result.SUCCESS.equals(result)) {
-            Secret rkSecret = routingKeyThatOpened(openAction, cfg);
+            Secret rkSecret = routingKeyThatOpened(openAction, cfg, c.sandboxMode);
             if (rkSecret == null) {
                 logResolveKeyMissing(openAction, listener);
                 markHandled(run, "no-routing-key-for-resolve");
@@ -249,9 +249,20 @@ final class PagerDutyV2Dispatcher {
      * integration, the primary key otherwise. Null when that key is no longer configured. A resolve
      * sent with the other key would reach an integration that never saw the incident, which accepts
      * it and drops it, so the incident would stay open while the build said it was resolved.
+     *
+     * <p>A record from before 1.2.0 does not say which key its trigger used. Those versions chose
+     * the key for a resolve exactly as for a trigger, from the job's sandbox setting, falling back to
+     * the primary key when no sandbox key was configured, so such a record is resolved the same way.
+     *
+     * @param jobSandboxMode the job's current sandbox setting; false for the pipeline step, which
+     *     only ever triggers with the primary key
      */
     static @CheckForNull Secret routingKeyThatOpened(
-            @NonNull PagerDutyV2RunAction open, @NonNull PagerDutyV2GlobalConfiguration cfg) {
+            @NonNull PagerDutyV2RunAction open, @NonNull PagerDutyV2GlobalConfiguration cfg, boolean jobSandboxMode) {
+        if (!open.recordsWhichKeyOpenedIt()) {
+            Secret sandboxKey = jobSandboxMode ? cfg.resolveSandboxRoutingKey() : null;
+            return sandboxKey != null ? sandboxKey : cfg.resolveRoutingKey();
+        }
         return open.isSandbox() ? cfg.resolveSandboxRoutingKey() : cfg.resolveRoutingKey();
     }
 

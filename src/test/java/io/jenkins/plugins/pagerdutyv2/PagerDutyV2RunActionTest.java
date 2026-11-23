@@ -19,6 +19,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import hudson.util.XStream2;
 import java.lang.reflect.Field;
 import org.junit.jupiter.api.Test;
 
@@ -66,6 +67,19 @@ class PagerDutyV2RunActionTest {
 
         assertSame(a, a.readResolve());
         assertEquals("{\"summary\":\"s\"}", a.getPayloadJson());
+    }
+
+    @Test
+    void aRecordFromBefore120DoesNotSayWhichKeyOpenedIt() {
+        PagerDutyV2RunAction legacy = (PagerDutyV2RunAction) new XStream2()
+                .fromXML("<io.jenkins.plugins.pagerdutyv2.PagerDutyV2RunAction>"
+                        + "<dedupKey>dedup</dedupKey><payloadJson>{}</payloadJson><open>true</open>"
+                        + "</io.jenkins.plugins.pagerdutyv2.PagerDutyV2RunAction>");
+
+        assertFalse(legacy.recordsWhichKeyOpenedIt());
+        assertFalse(legacy.isSandbox());
+        assertTrue(new PagerDutyV2RunAction("dedup", "{}").recordsWhichKeyOpenedIt());
+        assertTrue(new PagerDutyV2RunAction("dedup", "{}", true).recordsWhichKeyOpenedIt());
     }
 
     @Test
