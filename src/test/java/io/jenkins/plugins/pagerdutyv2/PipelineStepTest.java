@@ -58,6 +58,27 @@ class PipelineStepTest {
     }
 
     @Test
+    void aSecondTriggerInOneBuildCanStillBeResolved(JenkinsRule j) throws Exception {
+        try (FakeEventsApi api = new FakeEventsApi()) {
+            api.configurePlugin("rk_test");
+            WorkflowJob job = j.createProject(WorkflowJob.class, "retrigger");
+            job.setDefinition(new CpsFlowDefinition(
+                    "pagerDutyV2(action: 'trigger'); pagerDutyV2(action: 'resolve'); pagerDutyV2(action: 'trigger')",
+                    true));
+            WorkflowRun first = j.buildAndAssertSuccess(job);
+            job.setDefinition(new CpsFlowDefinition("pagerDutyV2(action: 'resolve')", true));
+            WorkflowRun second = j.buildAndAssertSuccess(job);
+
+            List<Map<String, Object>> events = api.events();
+            assertEquals(
+                    List.of("trigger", "resolve", "trigger", "resolve"),
+                    events.stream().map(e -> e.get("event_action")).toList());
+            j.assertLogContains("Resolve sent", second);
+            assertFalse(first.isKeepLog(), "nothing is open any more");
+        }
+    }
+
+    @Test
     void resolveWithNothingOpenSendsNothing(JenkinsRule j) throws Exception {
         try (FakeEventsApi api = new FakeEventsApi()) {
             api.configurePlugin("rk_test");

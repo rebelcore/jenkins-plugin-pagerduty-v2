@@ -326,9 +326,14 @@ final class PagerDutyV2Dispatcher {
     /** The newest open incident in the job's history, if any. Also used by the pipeline step. */
     static @CheckForNull PagerDutyV2RunAction findMostRecentOpenAction(@NonNull Run<?, ?> run) {
         for (Run<?, ?> r = run; r != null; r = r.getPreviousBuild()) {
-            PagerDutyV2RunAction a = r.getAction(PagerDutyV2RunAction.class);
-            if (a != null && a.isOpen()) {
-                return a;
+            // A Pipeline can trigger, resolve and trigger again in one build, so a build can hold
+            // more than one record. getAction would return only the first, which is resolved; the
+            // newest is the last one added.
+            List<PagerDutyV2RunAction> records = r.getActions(PagerDutyV2RunAction.class);
+            for (int i = records.size() - 1; i >= 0; i--) {
+                if (records.get(i).isOpen()) {
+                    return records.get(i);
+                }
             }
         }
         return null;
