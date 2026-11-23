@@ -58,17 +58,22 @@ public final class PagerDutyV2Notifier extends Notifier implements SimpleBuildSt
     /** If true, use the sandbox routing key configured in global settings (when defined). */
     private boolean sandboxMode = false;
 
-    private int consecutiveBuildsBeforeTrigger = 1;
+    // The settings whose default is not Java's own are boxed. XStream does not run field
+    // initialisers, so a config.xml written by hand or by a tool without one of these elements
+    // would otherwise load it as false or 0: a job that never alerts on failure, never resolves,
+    // or sends an empty log tail. A missing element loads as null, and the getter supplies the
+    // default instead. The element names, and so every saved job, stay the same.
+    private Integer consecutiveBuildsBeforeTrigger = 1;
     private boolean triggerOnSuccess = false;
-    private boolean triggerOnFailure = true;
+    private Boolean triggerOnFailure = true;
     private boolean triggerOnUnstable = false;
     private boolean triggerOnAbort = false;
     private boolean triggerOnNotBuilt = false;
-    private boolean resolveOnBackToNormal = true;
+    private Boolean resolveOnBackToNormal = true;
 
     // Optional: include a tail of the console log in trigger events
     private boolean includeConsoleLogTail = false;
-    private int consoleLogTailLines = 200;
+    private Integer consoleLogTailLines = 200;
 
     // Optional: override the PagerDuty event summary
     private boolean useCustomSummary = false;
@@ -118,7 +123,7 @@ public final class PagerDutyV2Notifier extends Notifier implements SimpleBuildSt
     }
 
     public int getConsecutiveBuildsBeforeTrigger() {
-        return consecutiveBuildsBeforeTrigger;
+        return consecutiveBuildsBeforeTrigger == null ? 1 : Math.max(1, consecutiveBuildsBeforeTrigger);
     }
 
     @DataBoundSetter
@@ -136,7 +141,7 @@ public final class PagerDutyV2Notifier extends Notifier implements SimpleBuildSt
     }
 
     public boolean isTriggerOnFailure() {
-        return triggerOnFailure;
+        return triggerOnFailure == null || triggerOnFailure;
     }
 
     @DataBoundSetter
@@ -172,7 +177,7 @@ public final class PagerDutyV2Notifier extends Notifier implements SimpleBuildSt
     }
 
     public boolean isResolveOnBackToNormal() {
-        return resolveOnBackToNormal;
+        return resolveOnBackToNormal == null || resolveOnBackToNormal;
     }
 
     public boolean isIncludeConsoleLogTail() {
@@ -185,7 +190,7 @@ public final class PagerDutyV2Notifier extends Notifier implements SimpleBuildSt
     }
 
     public int getConsoleLogTailLines() {
-        return consoleLogTailLines;
+        return consoleLogTailLines == null ? 200 : Math.max(1, consoleLogTailLines);
     }
 
     @DataBoundSetter
