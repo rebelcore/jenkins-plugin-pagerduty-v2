@@ -110,11 +110,13 @@ final class PagerDutyV2Dispatcher {
 
         PagerDutyV2Client client = new PagerDutyV2Client(cfg.getEndpointUrl());
 
-        boolean shouldTrigger = shouldTriggerFor(c, result);
-        PagerDutyV2RunAction openAction = findMostRecentOpenAction(run);
-
-        if (shouldTrigger) {
-            int streak = consecutiveTriggerStreak(c, run);
+        // Both lookups below walk back through the job's history, which loads every build that is
+        // not in memory, so each is made only by a branch that needs its answer.
+        if (shouldTriggerFor(c, result)) {
+            // Counted only as far as the threshold: the whole streak is needed only for an event that
+            // is actually sent, and a job failing for a long time would otherwise walk all of it on
+            // every build.
+            int streak = consecutiveTriggerStreak(c, run, c.consecutiveBuildsBeforeTrigger);
             if (streak < c.consecutiveBuildsBeforeTrigger) {
                 listener.getLogger()
                         .println("[pagerduty-v2] Trigger condition met but streak " + streak + "/"
@@ -123,6 +125,7 @@ final class PagerDutyV2Dispatcher {
                 return;
             }
 
+            PagerDutyV2RunAction openAction = findMostRecentOpenAction(run);
             if (openAction != null) {
                 listener.getLogger()
                         .println("[pagerduty-v2] Open incident already exists (dedup_key=" + openAction.getDedupKey()
@@ -186,7 +189,7 @@ final class PagerDutyV2Dispatcher {
                 }
                 details.put("service", c.service.trim());
                 details.put("result", result.toString());
-                details.put("consecutive_streak", streak);
+                details.put("consecutive_streak", consecutiveTriggerStreak(c, run, Integer.MAX_VALUE));
                 if (executorDisconnected) {
                     details.put("executor_disconnected", true);
                     details.put("failure_reason", "executor_disconnected");
@@ -216,29 +219,33 @@ final class PagerDutyV2Dispatcher {
             return;
         }
 
-        if (c.resolveOnBackToNormal && openAction != null && Result.SUCCESS.equals(result)) {
-            Secret rkSecret = routingKeyThatOpened(openAction, cfg, c.sandboxMode);
-            if (rkSecret == null) {
-                logResolveKeyMissing(openAction, listener);
-                markHandled(run, "no-routing-key-for-resolve");
+        if (c.resolveOnBackToNormal && Result.SUCCESS.equals(result)) {
+            PagerDutyV2RunAction openAction = findMostRecentOpenAction(run);
+            if (openAction != null) {
+                Secret rkSecret = routingKeyThatOpened(openAction, cfg, c.sandboxMode);
+                if (rkSecret == null) {
+                    logResolveKeyMissing(openAction, listener);
+                    markHandled(run, "no-routing-key-for-resolve");
+                    return;
+                }
+                @SuppressWarnings("unchecked")
+                Map<String, Object> storedPayload = MAPPER.readValue(openAction.getPayloadJson(), Map.class);
+                Map<String, Object> resolveBody = PayloadBuilder.buildBody(
+                        rkSecret.getPlainText(), "resolve", openAction.getDedupKey(), storedPayload);
+                markHandled(run, "resolve");
+                client.postEvent(resolveBody);
+                openAction.markResolved();
+                openAction.stopKeepingOwner();
+                Run<?, ?> owner = openAction.getOwner();
+                if (owner != null) {
+                    owner.save();
+                } else {
+                    run.save();
+                }
+                listener.getLogger()
+                        .println("[pagerduty-v2] Resolve sent (dedup_key=" + openAction.getDedupKey() + ")");
                 return;
             }
-            @SuppressWarnings("unchecked")
-            Map<String, Object> storedPayload = MAPPER.readValue(openAction.getPayloadJson(), Map.class);
-            Map<String, Object> resolveBody = PayloadBuilder.buildBody(
-                    rkSecret.getPlainText(), "resolve", openAction.getDedupKey(), storedPayload);
-            markHandled(run, "resolve");
-            client.postEvent(resolveBody);
-            openAction.markResolved();
-            openAction.stopKeepingOwner();
-            Run<?, ?> owner = openAction.getOwner();
-            if (owner != null) {
-                owner.save();
-            } else {
-                run.save();
-            }
-            listener.getLogger().println("[pagerduty-v2] Resolve sent (dedup_key=" + openAction.getDedupKey() + ")");
-            return;
         }
 
         markHandled(run, "no-action");
@@ -298,14 +305,20 @@ final class PagerDutyV2Dispatcher {
         return false;
     }
 
-    private static int consecutiveTriggerStreak(@NonNull Config c, @NonNull Run<?, ?> run) {
+    /**
+     * How many builds in a row, ending with {@code run}, match the trigger condition, counting no
+     * further than {@code limit}. Each build counted may have to be loaded from disk.
+     */
+    private static int consecutiveTriggerStreak(@NonNull Config c, @NonNull Run<?, ?> run, int limit) {
         int count = 0;
         for (Run<?, ?> r = run; r != null; r = r.getPreviousBuild()) {
             Result res = r.getResult();
             if (res == null || !shouldTriggerFor(c, res)) {
                 break;
             }
-            count++;
+            if (++count >= limit) {
+                break;
+            }
         }
         return count;
     }
