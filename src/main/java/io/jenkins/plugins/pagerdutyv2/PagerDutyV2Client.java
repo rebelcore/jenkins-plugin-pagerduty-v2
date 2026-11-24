@@ -70,10 +70,17 @@ public final class PagerDutyV2Client {
                 // request goes to, and answers proxy authentication with the configured credentials.
                 // Choosing one proxy up front, as before, ignored credentials, the no-proxy list for
                 // a custom endpoint, and any proxy change made after the first event.
+                //
+                // Redirects are not followed. OkHttp would send the same POST, routing key and all,
+                // on to wherever a 307 or 308 points, another host or plain http included, and
+                // would turn a 301 or 302 into a GET whose 200 would count as a delivered event.
+                // A redirect now fails like any other answer that is not a 2xx.
                 shared = JenkinsOkHttpClient.newClientBuilder(new OkHttpClient())
                         .callTimeout(Duration.ofSeconds(15))
                         .connectTimeout(Duration.ofSeconds(10))
                         .readTimeout(Duration.ofSeconds(15))
+                        .followRedirects(false)
+                        .followSslRedirects(false)
                         .build();
             }
             return shared;
