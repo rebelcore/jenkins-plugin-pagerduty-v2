@@ -72,6 +72,21 @@ class JobConfigurationTest {
     }
 
     @Test
+    void savingTheJobPageKeepsSandboxModeWhileNoSandboxKeyIsConfigured(JenkinsRule j) throws Exception {
+        // Without the checkbox on the page, the save would turn sandbox mode off, and once the
+        // sandbox key was configured again the job would page the primary integration.
+        PagerDutyV2Notifier n = new PagerDutyV2Notifier();
+        n.setService("svc-a");
+        n.setSandboxMode(true);
+        FreeStyleProject p = j.createFreeStyleProject();
+        p.getPublishersList().add(n);
+
+        j.configRoundtrip(p);
+
+        assertTrue(p.getPublishersList().get(PagerDutyV2Notifier.class).isSandboxMode());
+    }
+
+    @Test
     void savingTheJobPageKeepsAServiceChosenFromTheList(JenkinsRule j) throws Exception {
         PagerDutyV2GlobalConfiguration.get().setServiceChoicesRaw("svc-a\nsvc-b");
         PagerDutyV2Notifier n = new PagerDutyV2Notifier();
