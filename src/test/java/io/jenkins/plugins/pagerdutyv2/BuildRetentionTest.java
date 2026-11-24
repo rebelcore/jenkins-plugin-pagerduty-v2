@@ -29,6 +29,7 @@ import hudson.tasks.LogRotator;
 import java.io.IOException;
 import java.util.List;
 import java.util.Map;
+import jenkins.model.GlobalBuildDiscarderListener;
 import org.junit.jupiter.api.Test;
 import org.jvnet.hudson.test.FailureBuilder;
 import org.jvnet.hudson.test.JenkinsRule;
@@ -58,6 +59,10 @@ class BuildRetentionTest {
             FreeStyleBuild first = j.buildAndAssertStatus(Result.FAILURE, p);
             j.buildAndAssertStatus(Result.FAILURE, p);
             j.buildAndAssertStatus(Result.FAILURE, p);
+            // Build retention runs in the background once a build is finalized; without waiting,
+            // the build would still be there whether or not it was kept.
+            j.waitUntilNoActivity();
+            GlobalBuildDiscarderListener.await();
 
             assertEquals(1, api.events().size(), "one incident, however many failures follow");
             assertNotNull(p.getBuildByNumber(first.getNumber()), "the build holding the open incident is kept");
