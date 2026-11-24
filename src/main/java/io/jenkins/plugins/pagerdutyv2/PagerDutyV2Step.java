@@ -178,6 +178,7 @@ public final class PagerDutyV2Step extends Step {
             }
             @SuppressWarnings("unchecked")
             Map<String, Object> storedPayload = MAPPER.readValue(openAction.getPayloadJson(), Map.class);
+            PayloadBuilder.removeCredentials(storedPayload);
             Map<String, Object> resolveBody = PayloadBuilder.buildBody(
                     resolveKey.getPlainText(), "resolve", openAction.getDedupKey(), storedPayload);
 

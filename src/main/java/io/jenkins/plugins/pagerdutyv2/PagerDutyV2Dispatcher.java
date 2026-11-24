@@ -237,6 +237,7 @@ final class PagerDutyV2Dispatcher {
                 }
                 @SuppressWarnings("unchecked")
                 Map<String, Object> storedPayload = MAPPER.readValue(openAction.getPayloadJson(), Map.class);
+                PayloadBuilder.removeCredentials(storedPayload);
                 Map<String, Object> resolveBody = PayloadBuilder.buildBody(
                         rkSecret.getPlainText(), "resolve", openAction.getDedupKey(), storedPayload);
                 markHandled(run, "resolve");

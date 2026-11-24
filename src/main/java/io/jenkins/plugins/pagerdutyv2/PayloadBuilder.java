@@ -20,11 +20,15 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.regex.Pattern;
 
 /**
  * Builds PagerDuty Events API v2 request bodies.
  */
 public final class PayloadBuilder {
+    /** A URL's scheme, then everything up to an {@code @} before the host ends: its user part. */
+    private static final Pattern USER_INFO = Pattern.compile("^([A-Za-z][A-Za-z0-9+.-]*://)[^/?#]*@");
+
     private PayloadBuilder() {}
 
     /**
@@ -61,7 +65,7 @@ public final class PayloadBuilder {
         details.put("node_name", env.get("NODE_NAME"));
         String gitUrl = env.get("GIT_URL");
         if (gitUrl != null && !gitUrl.trim().isEmpty()) {
-            details.put("git_url", gitUrl);
+            details.put("git_url", withoutUserInfo(gitUrl));
         }
         String gitBranch = env.get("GIT_BRANCH");
         if (gitBranch != null && !gitBranch.trim().isEmpty()) {
@@ -69,6 +73,29 @@ public final class PayloadBuilder {
         }
         payload.put("custom_details", details);
         return payload;
+    }
+
+    /**
+     * {@code url} without the user name and password a repository URL can carry, as in {@code
+     * https://user:token@host/repo.git}. The Git plugin sets GIT_URL to the URL exactly as it is
+     * configured, and the payload goes to PagerDuty and everyone it notifies. A token can stand
+     * where the user name goes, so the whole user part is dropped.
+     */
+    static @NonNull String withoutUserInfo(@NonNull String url) {
+        return USER_INFO.matcher(url).replaceFirst("$1");
+    }
+
+    /**
+     * Drops the credentials from the {@code git_url} of a payload stored by an earlier version,
+     * before it is replayed in a resolve.
+     */
+    static void removeCredentials(@NonNull Map<String, Object> payload) {
+        if (payload.get("custom_details") instanceof Map<?, ?> details
+                && details.get("git_url") instanceof String url) {
+            @SuppressWarnings("unchecked")
+            Map<String, Object> writable = (Map<String, Object>) details;
+            writable.put("git_url", withoutUserInfo(url));
+        }
     }
 
     public static @NonNull Map<String, Object> buildBody(
