@@ -14,8 +14,10 @@
 /**
  * PagerDuty v2: sends PagerDuty Events API v2 trigger and resolve events from Jenkins builds.
  *
- * <p>Every event for one build carries the same {@code dedup_key}, {@link PayloadBuilder#dedupKey}
- * of {@code JOB_NAME#BUILD_NUMBER}. A trigger stores its payload on the build as a {@link
+ * <p>Every event for one build carries the same {@code dedup_key}, {@link
+ * PayloadBuilder#dedupKey(hudson.model.Run)} of {@code JOB_NAME#BUILD_NUMBER}, read from the build
+ * itself because a build can override the environment variables. A trigger stores its payload on
+ * the build as a {@link
  * PagerDutyV2RunAction}; a resolve finds the most recent open action in the job's history and
  * replays that payload with {@code event_action} set to {@code resolve}, so a trigger and its
  * resolve can never drift apart. The routing key is never stored: it is read from the credential

@@ -166,7 +166,7 @@ final class PagerDutyV2Dispatcher {
                 return;
             }
 
-            String dedupKey = PayloadBuilder.dedupKey(env);
+            String dedupKey = PayloadBuilder.dedupKey(run);
             Map<String, Object> payload = PayloadBuilder.buildPayload(env, c.severityOnFailure);
 
             if (c.useCustomSummary) {

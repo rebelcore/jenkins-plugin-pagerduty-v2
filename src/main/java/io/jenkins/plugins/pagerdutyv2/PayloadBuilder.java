@@ -15,6 +15,7 @@ package io.jenkins.plugins.pagerdutyv2;
 
 import edu.umd.cs.findbugs.annotations.NonNull;
 import hudson.EnvVars;
+import hudson.model.Run;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -32,12 +33,26 @@ public final class PayloadBuilder {
     private PayloadBuilder() {}
 
     /**
+     * The dedup_key for {@code run}: a SHA-256 hex digest of {@code JOB_NAME#BUILD_NUMBER}, the
+     * job's full name and the build's number, read from the build itself. The environment
+     * variables of those names hold the same values, but a build can override them, with a build
+     * parameter or with {@code withEnv}, and so send another job's dedup_key: its trigger would be
+     * folded into that job's incident, and its resolve would close it.
+     */
+    public static @NonNull String dedupKey(@NonNull Run<?, ?> run) {
+        return dedupKey(run.getParent().getFullName(), String.valueOf(run.getNumber()));
+    }
+
+    /**
      * Build a stable dedup_key as a SHA-256 hex digest of {@code JOB_NAME#BUILD_NUMBER}.
-     * Stable for the lifetime of a single build; reproducible for tests.
+     * Stable for the lifetime of a single build; reproducible for tests. Events use {@link
+     * #dedupKey(Run)}, which gives the same key from values a build cannot override.
      */
     public static @NonNull String dedupKey(@NonNull EnvVars env) {
-        String job = env.get("JOB_NAME", "unknown-job");
-        String build = env.get("BUILD_NUMBER", "0");
+        return dedupKey(env.get("JOB_NAME", "unknown-job"), env.get("BUILD_NUMBER", "0"));
+    }
+
+    private static @NonNull String dedupKey(@NonNull String job, @NonNull String build) {
         String raw = job + "#" + build;
 
         try {

@@ -146,7 +146,7 @@ public final class PagerDutyV2Step extends Step {
                     return null;
                 }
 
-                String dedupKey = PayloadBuilder.dedupKey(env);
+                String dedupKey = PayloadBuilder.dedupKey(run);
                 Map<String, Object> payload = PayloadBuilder.buildPayload(env, severity);
                 Map<String, Object> body = PayloadBuilder.buildBody(routingKey, "trigger", dedupKey, payload);
 

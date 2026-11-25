@@ -15,6 +15,7 @@ package io.jenkins.plugins.pagerdutyv2;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import hudson.model.Result;
@@ -75,6 +76,26 @@ class PipelineStepTest {
                     events.stream().map(e -> e.get("event_action")).toList());
             j.assertLogContains("Resolve sent", second);
             assertFalse(first.isKeepLog(), "nothing is open any more");
+        }
+    }
+
+    @Test
+    void aPipelineCannotSendAnotherJobsDedupKey(JenkinsRule j) throws Exception {
+        try (FakeEventsApi api = new FakeEventsApi()) {
+            api.configurePlugin("rk_test");
+            WorkflowJob victim = j.createProject(WorkflowJob.class, "victim");
+            victim.setDefinition(new CpsFlowDefinition("pagerDutyV2(action: 'trigger')", true));
+            WorkflowRun victimRun = j.buildAndAssertSuccess(victim);
+            WorkflowJob other = j.createProject(WorkflowJob.class, "other");
+            other.setDefinition(new CpsFlowDefinition(
+                    "env.JOB_NAME = 'victim'; env.BUILD_NUMBER = '1'; pagerDutyV2(action: 'trigger')", true));
+            WorkflowRun otherRun = j.buildAndAssertSuccess(other);
+
+            List<Map<String, Object>> events = api.events();
+            assertEquals(2, events.size(), "a second incident, not a duplicate of the victim's");
+            assertEquals(PayloadBuilder.dedupKey(victimRun), events.get(0).get("dedup_key"));
+            assertEquals(PayloadBuilder.dedupKey(otherRun), events.get(1).get("dedup_key"));
+            assertNotEquals(events.get(0).get("dedup_key"), events.get(1).get("dedup_key"));
         }
     }
 

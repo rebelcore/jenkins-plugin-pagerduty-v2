@@ -15,14 +15,18 @@ package io.jenkins.plugins.pagerdutyv2;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import hudson.EnvVars;
 import hudson.Launcher;
 import hudson.model.AbstractBuild;
 import hudson.model.BuildListener;
 import hudson.model.FreeStyleBuild;
 import hudson.model.FreeStyleProject;
+import hudson.model.ParametersDefinitionProperty;
 import hudson.model.Result;
+import hudson.model.StringParameterDefinition;
 import hudson.tasks.Builder;
 import java.io.IOException;
 import java.util.List;
@@ -92,6 +96,24 @@ class EventContentTest {
             assertFalse(details(events.get(2)).containsKey("console_log_tail"));
             assertEquals("", PagerDutyV2Dispatcher.getConsoleLogTail(b, 0, 4000));
             assertEquals("", PagerDutyV2Dispatcher.getConsoleLogTail(b, 10, 0));
+        }
+    }
+
+    @Test
+    void aBuildParameterCannotChangeTheDedupKey(JenkinsRule j) throws Exception {
+        try (FakeEventsApi api = new FakeEventsApi()) {
+            api.configurePlugin("rk_test");
+            FreeStyleProject p = project(j, new FailureBuilder(), n -> {});
+            p.addProperty(new ParametersDefinitionProperty(
+                    new StringParameterDefinition("JOB_NAME", "victim"),
+                    new StringParameterDefinition("BUILD_NUMBER", "42")));
+            EnvVars victim = new EnvVars("JOB_NAME", "victim", "BUILD_NUMBER", "42");
+
+            FreeStyleBuild b = j.buildAndAssertStatus(Result.FAILURE, p);
+
+            Object dedupKey = api.events().get(0).get("dedup_key");
+            assertEquals(PayloadBuilder.dedupKey(b), dedupKey);
+            assertNotEquals(PayloadBuilder.dedupKey(victim), dedupKey, "another job's incident");
         }
     }
 
