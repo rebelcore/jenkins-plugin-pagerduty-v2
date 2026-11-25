@@ -52,7 +52,7 @@ public final class PagerDutyV2Step extends Step {
     // this order and starts a new step on the first. A Set.of would reorder them every time Jenkins
     // starts.
     static final List<String> VALID_ACTIONS = List.of("trigger", "resolve");
-    static final List<String> VALID_SEVERITIES = List.of("critical", "error", "warning", "info");
+    static final List<String> VALID_SEVERITIES = PayloadBuilder.SEVERITIES;
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
 

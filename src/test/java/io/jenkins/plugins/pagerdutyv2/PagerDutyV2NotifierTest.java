@@ -133,6 +133,23 @@ class PagerDutyV2NotifierTest {
     }
 
     @Test
+    void aSeverityPagerDutyWouldRefuseIsNotSent() {
+        // PagerDuty compares severities case-sensitively and refuses a trigger with any other value.
+        PagerDutyV2Notifier n = new PagerDutyV2Notifier();
+        n.setSeverityOnFailure(" Critical ");
+        assertEquals("critical", n.getSeverityOnFailure());
+
+        n.setSeverityOnFailure("high");
+        assertEquals("error", n.getSeverityOnFailure(), "triggers at error rather than not at all");
+
+        PagerDutyV2Notifier fromXml = (PagerDutyV2Notifier) new XStream2()
+                .fromXML("<io.jenkins.plugins.pagerdutyv2.PagerDutyV2Notifier>"
+                        + "<severityOnFailure>WARNING</severityOnFailure>"
+                        + "</io.jenkins.plugins.pagerdutyv2.PagerDutyV2Notifier>");
+        assertEquals("warning", fromXml.getSeverityOnFailure());
+    }
+
+    @Test
     void countsBelowOneAreRaisedToOne() {
         PagerDutyV2Notifier n = new PagerDutyV2Notifier();
         n.setConsecutiveBuildsBeforeTrigger(0);

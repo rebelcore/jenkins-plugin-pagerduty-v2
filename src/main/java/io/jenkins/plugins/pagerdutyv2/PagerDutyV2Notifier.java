@@ -30,6 +30,7 @@ import hudson.util.FormValidation;
 import hudson.util.ListBoxModel;
 import java.io.IOException;
 import java.util.List;
+import java.util.Locale;
 import jenkins.model.Jenkins;
 import jenkins.tasks.SimpleBuildStep;
 import net.sf.json.JSONObject;
@@ -83,15 +84,19 @@ public final class PagerDutyV2Notifier extends Notifier implements SimpleBuildSt
     public PagerDutyV2Notifier() {}
 
     public @NonNull String getSeverityOnFailure() {
-        // XStream does not run field initialisers, so a config.xml written by hand or by a tool
-        // without this element loads it as null, and PagerDuty rejects a trigger with no severity.
-        return severityOnFailure == null || severityOnFailure.isBlank() ? "error" : severityOnFailure;
+        // PagerDuty refuses a trigger without one of its four severities, spelled exactly as it
+        // spells them. XStream does not run field initialisers, so a config.xml written by hand or
+        // by a tool without this element loads it as null, and Job DSL, JCasC and a Pipeline can
+        // set any text at all. Anything that is not one of the four triggers at error instead of
+        // never opening an incident.
+        String s = severityOnFailure == null ? "" : severityOnFailure.trim().toLowerCase(Locale.ROOT);
+        return PayloadBuilder.SEVERITIES.contains(s) ? s : "error";
     }
 
     @DataBoundSetter
     public void setSeverityOnFailure(String severityOnFailure) {
         if (severityOnFailure != null && !severityOnFailure.isBlank()) {
-            this.severityOnFailure = severityOnFailure.trim();
+            this.severityOnFailure = severityOnFailure.trim().toLowerCase(Locale.ROOT);
         }
     }
 
@@ -315,14 +320,15 @@ public final class PagerDutyV2Notifier extends Notifier implements SimpleBuildSt
 
         public ListBoxModel doFillSeverityOnFailureItems(@QueryParameter String severityOnFailure) {
             String current =
-                    (severityOnFailure == null || severityOnFailure.isBlank()) ? "error" : severityOnFailure.trim();
+                    severityOnFailure == null ? "" : severityOnFailure.trim().toLowerCase(Locale.ROOT);
+            if (!PayloadBuilder.SEVERITIES.contains(current)) {
+                current = "error";
+            }
 
             ListBoxModel m = new ListBoxModel();
-            m.add(new ListBoxModel.Option("critical", "critical", "critical".equals(current)));
-            m.add(new ListBoxModel.Option("error", "error", "error".equals(current)));
-            m.add(new ListBoxModel.Option("warning", "warning", "warning".equals(current)));
-            m.add(new ListBoxModel.Option("info", "info", "info".equals(current)));
-
+            for (String s : PayloadBuilder.SEVERITIES) {
+                m.add(new ListBoxModel.Option(s, s, s.equals(current)));
+            }
             return m;
         }
 

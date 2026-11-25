@@ -20,6 +20,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.regex.Pattern;
 
@@ -27,6 +28,12 @@ import java.util.regex.Pattern;
  * Builds PagerDuty Events API v2 request bodies.
  */
 public final class PayloadBuilder {
+    /**
+     * The severities PagerDuty accepts, exactly as it spells them: it compares case-sensitively
+     * and refuses a trigger with any other value. The order is the one the forms list them in.
+     */
+    static final List<String> SEVERITIES = List.of("critical", "error", "warning", "info");
+
     /** A URL's scheme, then everything up to an {@code @} before the host ends: its user part. */
     private static final Pattern USER_INFO = Pattern.compile("^([A-Za-z][A-Za-z0-9+.-]*://)[^/?#]*@");
 
