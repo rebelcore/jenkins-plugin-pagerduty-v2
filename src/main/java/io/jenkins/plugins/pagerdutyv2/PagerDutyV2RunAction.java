@@ -16,6 +16,7 @@ package io.jenkins.plugins.pagerdutyv2;
 import edu.umd.cs.findbugs.annotations.CheckForNull;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import hudson.model.AbstractBuild;
+import hudson.model.AbstractProject;
 import hudson.model.Item;
 import hudson.model.ItemGroup;
 import hudson.model.Job;
@@ -120,6 +121,32 @@ public final class PagerDutyV2RunAction implements RunAction2 {
                 LOGGER.log(Level.WARNING, "Could not rewrite " + r + " to remove the routing key 1.0.0 stored", e);
             }
         }
+        if (open && sandbox == null && !keepingOwner && keepMarkIsItsOwn(r)) {
+            // Opened before 1.2.0, which did not keep the build that opened an incident. Build
+            // retention loads a build before it checks whether the build is kept, so keeping it
+            // here still saves the only record of the incident. Only the build itself, though:
+            // this runs while Jenkins holds the job's builds locked for loading, and looking at
+            // any other build, a matrix build or a downstream job's, could load it and deadlock
+            // with a thread that is loading that one.
+            try (ACLContext ignored = ACL.as2(ACL.SYSTEM2)) {
+                keepOwner(r);
+            }
+        }
+    }
+
+    /**
+     * Whether {@code r.isKeepLog()} reads only {@code r}'s own mark. For a freestyle or matrix
+     * build it also looks at the builds of every downstream job that keeps its dependencies.
+     */
+    private static boolean keepMarkIsItsOwn(@NonNull Run<?, ?> r) {
+        if (r instanceof AbstractBuild<?, ?> build) {
+            for (AbstractProject<?, ?> downstream : build.getParent().getDownstreamProjects()) {
+                if (downstream.isKeepDependencies()) {
+                    return false;
+                }
+            }
+        }
+        return true;
     }
 
     public @NonNull String getDedupKey() {
@@ -172,11 +199,16 @@ public final class PagerDutyV2RunAction implements RunAction2 {
                 }
             }
             // Handled after the parent, so that the save keepLog makes records both marks.
-            if (!r.isKeepLog()) {
-                keepingOwner = true; // before keepLog, whose save is what records it
-                if (!keep(r, true)) {
-                    keepingOwner = false;
-                }
+            keepOwner(r);
+        }
+    }
+
+    /** Marks the owning build "keep forever" unless it is kept already. Runs as SYSTEM, see the callers. */
+    private void keepOwner(@NonNull Run<?, ?> r) {
+        if (!r.isKeepLog()) {
+            keepingOwner = true; // before keepLog, whose save is what records it
+            if (!keep(r, true)) {
+                keepingOwner = false;
             }
         }
     }
