@@ -25,7 +25,9 @@ import hudson.model.TaskListener;
 import hudson.model.listeners.RunListener;
 import hudson.tasks.Publisher;
 import hudson.util.DescribableList;
-import hudson.util.LogTaskListener;
+import hudson.util.StreamTaskListener;
+import java.io.ByteArrayOutputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -68,13 +70,25 @@ public final class PagerDutyV2RunListener extends RunListener<Run<?, ?>> {
             return; // job has no PagerDuty post-build action; nothing to do
         }
 
-        TaskListener listener = new LogTaskListener(LOGGER, Level.INFO);
+        // The build's console is closed by now, so what the dispatcher would have written there goes
+        // to the system log. It is collected first and logged as one record naming the build:
+        // logged line by line, its messages would not say which build they are about.
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        TaskListener listener = new StreamTaskListener(output, StandardCharsets.UTF_8);
         try {
             EnvVars env = run.getEnvironment(listener);
             PagerDutyV2Dispatcher.dispatch(run, env, new PagerDutyV2Dispatcher.Config(notifier), listener);
         } catch (Exception e) {
             LOGGER.log(
                     Level.WARNING, "[pagerduty-v2] Listener-side dispatch failed for " + run.getFullDisplayName(), e);
+        } finally {
+            String text = output.toString(StandardCharsets.UTF_8).strip();
+            if (!text.isEmpty()) {
+                LOGGER.log(
+                        Level.INFO,
+                        "[pagerduty-v2] {0}: its post-build action did not run, so the controller handled it:\n{1}",
+                        new Object[] {run.getFullDisplayName(), text});
+            }
         }
     }
 
