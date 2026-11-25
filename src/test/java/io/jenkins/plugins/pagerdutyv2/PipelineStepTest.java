@@ -100,6 +100,39 @@ class PipelineStepTest {
     }
 
     @Test
+    void aMistypedStepFailsTheBuildEvenWhilePagerDutyIsOff(JenkinsRule j) throws Exception {
+        PagerDutyV2GlobalConfiguration.get().setDisabled(true);
+        WorkflowJob job = j.createProject(WorkflowJob.class, "mistyped");
+        job.setDefinition(new CpsFlowDefinition("pagerDutyV2(action: 'resovle')", true));
+
+        j.assertLogContains("Unsupported action: resovle", j.buildAndAssertStatus(Result.FAILURE, job));
+    }
+
+    @Test
+    void aResolveNeedsOnlyTheKeyThatOpenedTheIncident(JenkinsRule j) throws Exception {
+        try (FakeEventsApi api = new FakeEventsApi()) {
+            // A sandbox key, and no primary key at all.
+            FakeEventsApi.addSecretText("pd-sandbox-key", "rk_sandbox");
+            PagerDutyV2GlobalConfiguration cfg = PagerDutyV2GlobalConfiguration.get();
+            cfg.setEndpointUrl(api.url());
+            cfg.setSandboxRoutingKeyCredentialId("pd-sandbox-key");
+            WorkflowJob job = j.createProject(WorkflowJob.class, "sandbox-only");
+            job.setDefinition(new CpsFlowDefinition("pagerDutyV2(action: 'resolve')", true));
+            WorkflowRun first = j.buildAndAssertSuccess(job);
+            // An incident a Pipeline opened in the sandbox integration with pagerDutyV2Notifier.
+            first.addAction(new PagerDutyV2RunAction("dedup-sandbox", "{}", true));
+            first.save();
+
+            j.buildAndAssertSuccess(job);
+
+            List<Map<String, Object>> events = api.events();
+            assertEquals(1, events.size());
+            assertEquals("resolve", events.get(0).get("event_action"));
+            assertEquals("rk_sandbox", events.get(0).get("routing_key"));
+        }
+    }
+
+    @Test
     void resolveWithNothingOpenSendsNothing(JenkinsRule j) throws Exception {
         try (FakeEventsApi api = new FakeEventsApi()) {
             api.configurePlugin("rk_test");
