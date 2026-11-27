@@ -157,19 +157,45 @@ class JobConfigurationTest {
     }
 
     @Test
-    void theServiceDropdownOffersTheListAndKeepsARetiredService(JenkinsRule j) {
+    void theServiceDropdownOffersTheListAndKeepsARetiredService(JenkinsRule j) throws Exception {
         PagerDutyV2Notifier.DescriptorImpl d = descriptor(j);
+        FreeStyleProject p = j.createFreeStyleProject();
         assertFalse(d.hasServiceChoices());
-        assertEquals(List.of(""), values(d.doFillServiceItems("")));
+        assertEquals(List.of(""), values(d.doFillServiceItems(p, "")));
 
         PagerDutyV2GlobalConfiguration.get().setServiceChoicesRaw("svc-a, svc-b");
-        ListBoxModel retired = d.doFillServiceItems("svc-old");
+        ListBoxModel retired = d.doFillServiceItems(p, "svc-old");
 
         assertTrue(d.hasServiceChoices());
-        assertEquals(List.of("", "svc-a", "svc-b"), values(d.doFillServiceItems(null)));
-        assertEquals(List.of("", "svc-a", "svc-b"), values(d.doFillServiceItems("svc-b")));
+        assertEquals(List.of("", "svc-a", "svc-b"), values(d.doFillServiceItems(p, null)));
+        assertEquals(List.of("", "svc-a", "svc-b"), values(d.doFillServiceItems(null, "svc-b")));
         assertEquals(List.of("svc-old", "", "svc-a", "svc-b"), values(retired));
         assertEquals("svc-old (current)", retired.get(0).name);
+    }
+
+    @Test
+    void theServiceListIsShownOnlyWithinAJobTheUserCanSee(JenkinsRule j) throws Exception {
+        PagerDutyV2GlobalConfiguration.get().setServiceChoicesRaw("payments, search");
+        FreeStyleProject p = j.createFreeStyleProject();
+        PagerDutyV2Notifier.DescriptorImpl d = descriptor(j);
+        j.jenkins.setSecurityRealm(j.createDummySecurityRealm());
+        j.jenkins.setAuthorizationStrategy(new MockAuthorizationStrategy()
+                .grant(Jenkins.READ)
+                .everywhere()
+                .to("anyone")
+                .grant(Jenkins.READ, Item.READ)
+                .everywhere()
+                .to("pipeline-author"));
+
+        try (ACLContext ignored = ACL.as2(User.getById("anyone", true).impersonate2())) {
+            assertEquals(List.of("search"), values(d.doFillServiceItems(p, "search")), "the current value only");
+            assertEquals(List.of(), values(d.doFillServiceItems(null, "")));
+        }
+        try (ACLContext ignored = ACL.as2(User.getById("pipeline-author", true).impersonate2())) {
+            // Writing pagerDutyV2Notifier in a Jenkinsfile needs the list, not the right to configure the job.
+            assertEquals(List.of("", "payments", "search"), values(d.doFillServiceItems(p, "")));
+            assertEquals(List.of("search"), values(d.doFillServiceItems(null, "search")), "outside a job: admins only");
+        }
     }
 
     @Test

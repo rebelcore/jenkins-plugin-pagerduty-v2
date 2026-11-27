@@ -342,10 +342,22 @@ public final class PagerDutyV2Notifier extends Notifier implements SimpleBuildSt
             return PagerDutyV2GlobalConfiguration.get().hasSandboxRoutingKeyConfigured();
         }
 
-        /** Service dropdown populated from global configuration when defined. */
-        public ListBoxModel doFillServiceItems(@QueryParameter String service) {
-            List<String> choices = PagerDutyV2GlobalConfiguration.get().getServiceChoices();
+        /**
+         * Service dropdown populated from global configuration when defined. The list is the
+         * administrators' configuration, so it is shown in the context of a job that the user can
+         * see, such as its configuration page or its Pipeline Syntax page, and outside one only to
+         * an administrator. Anyone else with Overall/Read sees just the current value.
+         */
+        @RequirePOST
+        public ListBoxModel doFillServiceItems(@AncestorInPath Item item, @QueryParameter String service) {
             ListBoxModel m = new ListBoxModel();
+            if (!canSeeServiceList(item)) {
+                if (service != null && !service.isBlank()) {
+                    m.add(service, service);
+                }
+                return m;
+            }
+            List<String> choices = PagerDutyV2GlobalConfiguration.get().getServiceChoices();
 
             m.add("-- select a service --", "");
 
@@ -410,6 +422,15 @@ public final class PagerDutyV2Notifier extends Notifier implements SimpleBuildSt
             } else {
                 Jenkins.get().checkPermission(Jenkins.ADMINISTER);
             }
+        }
+
+        /**
+         * Whether the service list may be shown. Item/Read rather than Configure, because Pipeline
+         * authors, of multibranch jobs especially, write {@code pagerDutyV2Notifier} calls in jobs
+         * they cannot configure.
+         */
+        private static boolean canSeeServiceList(@CheckForNull Item item) {
+            return item != null ? item.hasPermission(Item.READ) : Jenkins.get().hasPermission(Jenkins.ADMINISTER);
         }
 
         @Override
