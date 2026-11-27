@@ -17,14 +17,18 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import edu.umd.cs.findbugs.annotations.CheckForNull;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import hudson.EnvVars;
+import hudson.model.Job;
 import hudson.model.Result;
 import hudson.model.Run;
 import hudson.model.TaskListener;
 import hudson.util.Secret;
 import java.io.IOException;
+import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.WeakHashMap;
+import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * Shared trigger/resolve decision + send logic, used by both the post-build
@@ -89,7 +93,7 @@ final class PagerDutyV2Dispatcher {
      */
     static void dispatch(
             @NonNull Run<?, ?> run, @NonNull EnvVars env, @NonNull Config c, @NonNull TaskListener listener)
-            throws IOException {
+            throws IOException, InterruptedException {
         Result result = run.getResult();
         if (result == null) {
             // A freestyle build has its result before its post-build actions run, so only a Pipeline
@@ -115,6 +119,43 @@ final class PagerDutyV2Dispatcher {
             return;
         }
 
+        // One build of a job at a time from here. Looking for an open incident, sending and
+        // recording the result would otherwise interleave between builds that finish together, which
+        // a Pipeline allows by default: both would open an incident, or one would miss its page
+        // while the other's resolve was on its way.
+        ReentrantLock lock = lockFor(run);
+        lock.lockInterruptibly(); // aborting a build waiting for its turn must not wait for the other's retries
+        try {
+            decide(run, result, env, c, listener, cfg);
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /** One lock per job, for {@link #dispatch} and the pipeline step. */
+    private static final Map<Job<?, ?>, ReentrantLock> JOB_LOCKS = Collections.synchronizedMap(new WeakHashMap<>());
+
+    static @NonNull ReentrantLock lockFor(@NonNull Run<?, ?> run) {
+        return JOB_LOCKS.computeIfAbsent(run.getParent(), job -> new ReentrantLock());
+    }
+
+    /**
+     * The newest build of {@code run}'s job, from which a trigger looks for an open incident: any
+     * open incident of the job counts, including one a newer build opened while this one ran.
+     */
+    static @NonNull Run<?, ?> newestBuildOf(@NonNull Run<?, ?> run) {
+        Run<?, ?> last = run.getParent().getLastBuild();
+        return last != null && last.getNumber() > run.getNumber() ? last : run;
+    }
+
+    private static void decide(
+            @NonNull Run<?, ?> run,
+            @NonNull Result result,
+            @NonNull EnvVars env,
+            @NonNull Config c,
+            @NonNull TaskListener listener,
+            @NonNull PagerDutyV2GlobalConfiguration cfg)
+            throws IOException {
         PagerDutyV2Client client = new PagerDutyV2Client(cfg.getEndpointUrl());
 
         // Both lookups below walk back through the job's history, which loads every build that is
@@ -132,7 +173,7 @@ final class PagerDutyV2Dispatcher {
                 return;
             }
 
-            PagerDutyV2RunAction openAction = findMostRecentOpenAction(run);
+            PagerDutyV2RunAction openAction = findMostRecentOpenAction(newestBuildOf(run));
             if (openAction != null) {
                 listener.getLogger()
                         .println("[pagerduty-v2] Open incident already exists (dedup_key=" + openAction.getDedupKey()

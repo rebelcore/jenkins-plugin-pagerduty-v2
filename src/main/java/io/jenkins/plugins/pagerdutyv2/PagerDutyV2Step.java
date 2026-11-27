@@ -27,6 +27,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.locks.ReentrantLock;
 import org.jenkinsci.Symbol;
 import org.jenkinsci.plugins.workflow.steps.Step;
 import org.jenkinsci.plugins.workflow.steps.StepContext;
@@ -131,10 +132,19 @@ public final class PagerDutyV2Step extends Step {
             }
 
             PagerDutyV2Client client = new PagerDutyV2Client(cfg.getEndpointUrl());
-            if ("trigger".equals(action)) {
-                trigger(run, env, listener, cfg, client);
-            } else {
-                resolve(run, listener, cfg, client);
+            // As in the post-build action: builds of a job that finish together take turns, and a
+            // Pipeline job runs concurrent builds unless told otherwise. Aborting a build that waits
+            // for its turn ends the wait.
+            ReentrantLock lock = PagerDutyV2Dispatcher.lockFor(run);
+            lock.lockInterruptibly();
+            try {
+                if ("trigger".equals(action)) {
+                    trigger(run, env, listener, cfg, client);
+                } else {
+                    resolve(run, listener, cfg, client);
+                }
+            } finally {
+                lock.unlock();
             }
             return null;
         }
@@ -153,7 +163,8 @@ public final class PagerDutyV2Step extends Step {
             }
             // As with the post-build action: one incident at a time. A second trigger would open a
             // second incident that only a second resolve could close.
-            PagerDutyV2RunAction alreadyOpen = PagerDutyV2Dispatcher.findMostRecentOpenAction(run);
+            PagerDutyV2RunAction alreadyOpen =
+                    PagerDutyV2Dispatcher.findMostRecentOpenAction(PagerDutyV2Dispatcher.newestBuildOf(run));
             if (alreadyOpen != null) {
                 listener.getLogger()
                         .println("[pagerduty-v2] Open incident already exists (dedup_key=" + alreadyOpen.getDedupKey()

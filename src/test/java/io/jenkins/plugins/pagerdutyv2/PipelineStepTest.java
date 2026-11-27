@@ -19,6 +19,7 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import hudson.model.Result;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import org.jenkinsci.plugins.workflow.cps.CpsFlowDefinition;
@@ -96,6 +97,27 @@ class PipelineStepTest {
             assertEquals(PayloadBuilder.dedupKey(victimRun), events.get(0).get("dedup_key"));
             assertEquals(PayloadBuilder.dedupKey(otherRun), events.get(1).get("dedup_key"));
             assertNotEquals(events.get(0).get("dedup_key"), events.get(1).get("dedup_key"));
+        }
+    }
+
+    @Test
+    void twoBuildsFailingTogetherOpenOneIncident(JenkinsRule j) throws Exception {
+        try (FakeEventsApi api = new FakeEventsApi()) {
+            api.configurePlugin("rk_test");
+            // Slow enough that the second build reaches its step while the first one's is sending.
+            api.respondAfter(Duration.ofSeconds(3));
+            WorkflowJob job = j.createProject(WorkflowJob.class, "concurrent");
+            job.setDefinition(new CpsFlowDefinition("pagerDutyV2(action: 'trigger')", true));
+
+            WorkflowRun first = job.scheduleBuild2(0).waitForStart();
+            WorkflowRun second = job.scheduleBuild2(0).waitForStart();
+            j.assertBuildStatusSuccess(j.waitForCompletion(first));
+            j.assertBuildStatusSuccess(j.waitForCompletion(second));
+
+            assertEquals(1, api.events().size(), "one outage, one page");
+            // Whichever build reached its step second saw the other's incident.
+            assertTrue(JenkinsRule.getLog(first).contains("Open incident already exists")
+                    != JenkinsRule.getLog(second).contains("Open incident already exists"));
         }
     }
 

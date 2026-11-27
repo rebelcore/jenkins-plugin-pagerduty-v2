@@ -24,6 +24,7 @@ import java.io.OutputStream;
 import java.io.UncheckedIOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -42,6 +43,7 @@ final class FakeEventsApi implements AutoCloseable {
     private final HttpServer server;
     private final List<String> bodies = new CopyOnWriteArrayList<>();
     private volatile int status = 202;
+    private volatile long delayMillis;
 
     FakeEventsApi() throws IOException {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -56,6 +58,11 @@ final class FakeEventsApi implements AutoCloseable {
     /** Answers every following event with {@code status} instead of 202 Accepted. */
     void respondWith(int status) {
         this.status = status;
+    }
+
+    /** Takes {@code delay} to answer every following event, as a busy PagerDuty does. */
+    void respondAfter(Duration delay) {
+        this.delayMillis = delay.toMillis();
     }
 
     /** The events received so far, oldest first, as parsed JSON bodies. */
@@ -99,6 +106,13 @@ final class FakeEventsApi implements AutoCloseable {
 
     private void handle(HttpExchange exchange) throws IOException {
         bodies.add(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+        if (delayMillis > 0) {
+            try {
+                Thread.sleep(delayMillis);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
         byte[] response = "{\"status\":\"ok\"}".getBytes(StandardCharsets.UTF_8);
         exchange.getResponseHeaders().add("Content-Type", "application/json");
         exchange.sendResponseHeaders(status, response.length);
