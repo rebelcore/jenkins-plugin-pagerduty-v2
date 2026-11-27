@@ -203,9 +203,13 @@ public final class PagerDutyV2RunAction implements RunAction2 {
         }
     }
 
-    /** Marks the owning build "keep forever" unless it is kept already. Runs as SYSTEM, see the callers. */
+    /**
+     * Marks the owning build "keep forever" unless someone has marked it already. A build kept only
+     * because a downstream build depends on it, which canToggleLogKeep tells apart, is marked all
+     * the same: that hold ends when the downstream build goes. Runs as SYSTEM, see the callers.
+     */
     private void keepOwner(@NonNull Run<?, ?> r) {
-        if (!r.isKeepLog()) {
+        if (!r.isKeepLog() || !r.canToggleLogKeep()) {
             keepingOwner = true; // before keepLog, whose save is what records it
             if (!keep(r, true)) {
                 keepingOwner = false;
