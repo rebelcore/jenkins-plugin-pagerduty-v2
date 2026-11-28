@@ -51,8 +51,9 @@ public final class PagerDutyV2RunAction implements RunAction2 {
     private String payloadJson;
 
     /**
-     * Whether the incident is still open. Volatile, because the configuration runs of one matrix
-     * build finish on different threads and read each other's records.
+     * Whether the plugin still tracks the incident: until it resolves it or, in a job whose
+     * settings never resolve one, until the job recovers. Volatile, because the configuration runs
+     * of one matrix build finish on different threads and read each other's records.
      */
     private volatile boolean open = true;
 
@@ -175,6 +176,14 @@ public final class PagerDutyV2RunAction implements RunAction2 {
     }
 
     public void markResolved() {
+        this.open = false;
+    }
+
+    /**
+     * Stops tracking the incident without resolving it, for a job whose settings never resolve
+     * one. The incident is left to PagerDuty, and the job's next trigger opens a new one.
+     */
+    void stopTracking() {
         this.open = false;
     }
 

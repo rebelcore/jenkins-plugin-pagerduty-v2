@@ -285,19 +285,41 @@ final class PagerDutyV2Dispatcher {
                 client.postEvent(resolveBody);
                 openAction.markResolved();
                 openAction.stopKeepingOwner();
-                Run<?, ?> owner = openAction.getOwner();
-                if (owner != null) {
-                    owner.save();
-                } else {
-                    run.save();
-                }
+                saveOwner(openAction, run);
                 listener.getLogger()
                         .println("[pagerduty-v2] Resolve sent (dedup_key=" + openAction.getDedupKey() + ")");
+                return;
+            }
+        } else if ((!c.resolveOnBackToNormal && Result.SUCCESS.equals(result)) || c.triggerOnSuccess) {
+            // This job never resolves an incident: resolving is off, or a SUCCESS triggers rather
+            // than resolves. Once the job is back to normal, the incident is left to PagerDuty:
+            // tracking it any longer would stop every later trigger of the job, and keep the build
+            // that opened it forever. Back to normal is a SUCCESS, as for a job that resolves, so an
+            // UNSTABLE or aborted build between two failures still leaves them one incident; for a
+            // job that triggers on SUCCESS, it is any build that does not trigger.
+            PagerDutyV2RunAction openAction = findMostRecentOpenAction(run);
+            if (openAction != null) {
+                // Marked first, as in every other branch: if a save below fails, the fallback
+                // listener must not decide again, on a record that is no longer open.
+                markHandled(run, "left-to-pagerduty");
+                openAction.stopTracking();
+                openAction.stopKeepingOwner();
+                saveOwner(openAction, run);
+                listener.getLogger()
+                        .println("[pagerduty-v2] This job does not resolve its incidents; leaving the incident"
+                                + " (dedup_key=" + openAction.getDedupKey() + ") to PagerDuty, so the next trigger"
+                                + " opens a new one.");
                 return;
             }
         }
 
         markHandled(run, "no-action");
+    }
+
+    /** Saves the build that holds {@code record}, or {@code run} when that build is not known. */
+    private static void saveOwner(@NonNull PagerDutyV2RunAction record, @NonNull Run<?, ?> run) throws IOException {
+        Run<?, ?> owner = record.getOwner();
+        (owner != null ? owner : run).save();
     }
 
     /**
