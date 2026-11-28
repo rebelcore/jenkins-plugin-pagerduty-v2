@@ -100,6 +100,40 @@ class EventContentTest {
     }
 
     @Test
+    void theEndOfAVeryLongLastLineIsKept(JenkinsRule j) throws Exception {
+        try (FakeEventsApi api = new FakeEventsApi()) {
+            api.configurePlugin("rk_test");
+            FreeStyleProject p = project(j, new ProgressBarThenFail(), n -> n.setIncludeConsoleLogTail(true));
+
+            j.buildAndAssertStatus(Result.FAILURE, p);
+
+            String tail = (String) details(api.events().get(0)).get("console_log_tail");
+            assertEquals(4000, tail.length());
+            assertTrue(tail.contains("downloaded 100%"), "the end of the very long line is kept");
+            assertFalse(tail.contains("\r"));
+        }
+    }
+
+    @Test
+    void theTailEndsAtTheEndOfALogStillBeingWritten(JenkinsRule j) throws Exception {
+        try (FakeEventsApi api = new FakeEventsApi()) {
+            api.configurePlugin("rk_test");
+            // Far more lines than the log text's readers return for a log that is still being
+            // written, all within the bytes read for the tail.
+            FreeStyleProject p = project(j, new ManyShortLinesThenFail(), n -> {
+                n.setIncludeConsoleLogTail(true);
+                n.setConsoleLogTailLines(5);
+            });
+
+            j.buildAndAssertStatus(Result.FAILURE, p);
+
+            Map<String, Object> details = details(api.events().get(0));
+            assertTrue(((String) details.get("console_log_tail")).contains("the last line"));
+            assertEquals(Boolean.TRUE, details.get("executor_disconnected"), "found in the last of 30,000 lines");
+        }
+    }
+
+    @Test
     void aBuildParameterCannotChangeTheDedupKey(JenkinsRule j) throws Exception {
         try (FakeEventsApi api = new FakeEventsApi()) {
             api.configurePlugin("rk_test");
@@ -174,6 +208,35 @@ class EventContentTest {
     @SuppressWarnings("unchecked")
     private static Map<String, Object> details(Map<String, Object> event) {
         return (Map<String, Object>) payload(event).get("custom_details");
+    }
+
+    /**
+     * Draws a progress bar of about 2 MiB with carriage returns, so all of it is one line of the
+     * log, as a download does, then fails the build.
+     */
+    static final class ProgressBarThenFail extends TestBuilder {
+        @Override
+        public boolean perform(AbstractBuild<?, ?> build, Launcher launcher, BuildListener listener) {
+            String bar = "\rdownloading " + "#".repeat(40);
+            for (int i = 0; i < 40_000; i++) {
+                listener.getLogger().print(bar);
+            }
+            listener.getLogger().println("\rdownloaded 100%");
+            return false;
+        }
+    }
+
+    /** Logs 30,000 two-byte lines, then an agent disconnect and a last line, then fails the build. */
+    static final class ManyShortLinesThenFail extends TestBuilder {
+        @Override
+        public boolean perform(AbstractBuild<?, ?> build, Launcher launcher, BuildListener listener) {
+            for (int i = 0; i < 30_000; i++) {
+                listener.getLogger().println("x");
+            }
+            listener.getLogger().println("Agent went offline during the build");
+            listener.getLogger().println("the last line");
+            return false;
+        }
     }
 
     /** Logs a hundred numbered lines of about a hundred characters each, then fails the build. */

@@ -17,12 +17,15 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import edu.umd.cs.findbugs.annotations.CheckForNull;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import hudson.EnvVars;
+import hudson.console.ConsoleNote;
 import hudson.model.Job;
 import hudson.model.Result;
 import hudson.model.Run;
 import hudson.model.TaskListener;
 import hudson.util.Secret;
 import java.io.IOException;
+import java.io.InputStream;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
@@ -44,6 +47,8 @@ final class PagerDutyV2Dispatcher {
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final int FAILURE_SIGNATURE_SCAN_LINES = 300;
     private static final int FAILURE_SIGNATURE_SCAN_MAX_CHARS = 12000;
+    /** The fewest bytes read from the end of the log for its tail. */
+    private static final long MIN_LOG_TAIL_BYTES = 64 * 1024L;
 
     private PagerDutyV2Dispatcher() {}
 
@@ -410,17 +415,49 @@ final class PagerDutyV2Dispatcher {
         return null;
     }
 
+    /**
+     * The last {@code maxLines} lines of the build's console output, without console notes, cut to
+     * their last {@code maxChars} characters. Only the end of the log is read, a window of bytes
+     * large enough to hold {@code maxChars} characters many times over. Run.getLog(int) would read
+     * the log one byte, and two system calls, at a time and keep each line whole in memory, so one
+     * long line, such as a progress bar redrawn with carriage returns, could keep the controller
+     * busy for seconds and fill its heap to produce a few thousand characters.
+     */
     static @NonNull String getConsoleLogTail(@NonNull Run<?, ?> run, int maxLines, int maxChars) {
         if (maxLines <= 0 || maxChars <= 0) {
             return "";
         }
         try {
-            List<String> lines = run.getLog(Math.max(1, maxLines));
-            String joined = String.join("\n", lines);
+            long length = run.getLogText().length();
+            if (length <= 0) {
+                return "";
+            }
+            int window = (int) Math.min(length, Math.max(MIN_LOG_TAIL_BYTES, 16L * maxChars));
+            byte[] bytes;
+            // Read as raw bytes. The log text's own readers stop a log that is still being written,
+            // as it is in a post-build action, after 10,000 lines, short of its end.
+            try (InputStream in = run.getLogInputStream()) {
+                in.skipNBytes(length - window);
+                bytes = in.readNBytes(window);
+            }
+            List<String> lines = new ArrayList<>();
+            for (String line :
+                    new String(bytes, run.getCharset()).replace("\r", "").split("\n", -1)) {
+                lines.add(ConsoleNote.removeNotes(line));
+            }
+            if (lines.size() > 1 && lines.get(lines.size() - 1).isEmpty()) {
+                lines.remove(lines.size() - 1); // after the newline that ends the log
+            }
+            // When the window begins part of the way through a line, that line is kept: its end is
+            // the end of the real line, which is what a very long last line needs. Text before the
+            // window could only matter if the window held fewer than maxChars characters.
+            String joined = String.join("\n", lines.subList(Math.max(0, lines.size() - maxLines), lines.size()));
             if (joined.length() <= maxChars) {
                 return joined;
             }
-            return joined.substring(joined.length() - maxChars);
+            String tail = joined.substring(joined.length() - maxChars);
+            // A cut through a character outside the BMP would leave half of it, which is not text.
+            return Character.isLowSurrogate(tail.charAt(0)) ? tail.substring(1) : tail;
         } catch (IOException | RuntimeException e) {
             return "";
         }
