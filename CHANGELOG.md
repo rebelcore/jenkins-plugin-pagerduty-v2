@@ -14,8 +14,27 @@ release notes from pull request labels, not here.
 
 ## main / unreleased
 
-* [BUGFIX] The Pipeline Syntax page lists the `pagerDutyV2` step's actions and severities in a fixed order, starting with its defaults, `trigger` and `critical`. Every restart of Jenkins used to reorder them, so a new step could start on `resolve` or on any severity.
+* [CHANGE] Security: redirects from the Events API endpoint are no longer followed, and the send fails instead. A 307 or 308 used to send the event, routing key included, on to wherever it pointed, and a 301 or 302 turned it into a GET that counted as delivered. If your endpoint redirects, set it to the URL it redirects to.
+* [ENHANCEMENT] The console log tail and the agent disconnect check read only the end of the log. A long last line, such as a progress bar, used to take seconds of controller time per incident.
+* [ENHANCEMENT] A failing build counts earlier failures only up to "Consecutive builds before trigger", and a build that does not trigger looks back through the job's earlier builds only when it may resolve an incident or leave one to PagerDuty.
+* [ENHANCEMENT] The disconnect fallback names the build in the system log, so its messages can be told apart.
+* [BUGFIX] Security: the `dedup_key` is read from the build itself. A build that set `JOB_NAME` or `BUILD_NUMBER`, through a build parameter, `withEnv` or `env`, used to send another job's key, so any job could resolve another job's incident and stop it from paging again.
+* [BUGFIX] Security: a user name, password or token in a Git repository URL is no longer sent to PagerDuty in `custom_details.git_url`, including in the resolve of an incident opened before this release.
+* [BUGFIX] Security: the list of services is no longer shown outside a job to users who are not administrators.
+* [BUGFIX] A job with "Resolve when back to normal" off, or one that triggers on `SUCCESS`, pages again once it has recovered, and leaves the earlier incident to be resolved in PagerDuty. It used to page once in its lifetime and keep that build forever.
+* [BUGFIX] Builds of one job that finish at the same time take turns with PagerDuty, so a Pipeline running concurrent builds opens one incident for one outage, not one per build, and a failure is no longer missed while another build's resolve is being sent.
+* [BUGFIX] A Pipeline that triggers, resolves and triggers again in one build can resolve that second incident. No later resolve could find it.
+* [BUGFIX] In a matrix job, a configuration's build with an open incident is kept until the incident is resolved. Build retention used to delete it along with its matrix build, and the next failure opened a second incident.
+* [BUGFIX] An incident opened before 1.2.0 by a job in sandbox mode is resolved with the sandbox key. Its resolve used to go to the primary integration, which dropped it while the build said it was resolved.
+* [BUGFIX] The build that opened an incident before 1.2.0 is kept until the incident is resolved, as builds that opened one since are. Build retention could delete it, and the next failure opened a second incident.
+* [BUGFIX] A build that opened an incident and was kept only for a downstream job that keeps its dependencies is kept in its own right, so it is not deleted once the downstream build is.
+* [BUGFIX] Saving a job in sandbox mode while no sandbox key is configured keeps sandbox mode on. It used to turn it off without a word, so the job paged the primary integration once the sandbox key was back.
+* [BUGFIX] A setting left out of a job's `config.xml` takes its default. A job written by hand or by a tool with only its service used to load with alerting on failure and resolving both off.
 * [BUGFIX] A job whose `config.xml` was written without a severity, by hand or by a tool, now triggers at `error`. It used to send no severity, which PagerDuty rejects.
+* [BUGFIX] A severity set from Job DSL, JCasC, a Pipeline or `config.xml` is lower-cased, so `Critical` triggers at `critical`, and one PagerDuty does not accept triggers at `error`. PagerDuty refused such a trigger, so the job never opened an incident.
+* [BUGFIX] The Pipeline Syntax page lists the `pagerDutyV2` step's actions and severities in a fixed order, starting with its defaults, `trigger` and `critical`. Every restart of Jenkins used to reorder them, so a new step could start on `resolve` or on any severity.
+* [BUGFIX] The `pagerDutyV2` step rejects an unknown action or severity even while PagerDuty is disabled or has no routing key, and resolves an incident opened with the sandbox key when no primary key is configured.
+* [BUGFIX] `pagerDutyV2Notifier` called from a Pipeline before the build has a result says so in the build log. It used to do nothing without a word.
 
 ## 1.2.0 / 2026-09-24
 
