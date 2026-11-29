@@ -22,10 +22,12 @@ import hudson.model.TaskListener;
 import hudson.util.FormValidation;
 import hudson.util.ListBoxModel;
 import hudson.util.Secret;
+import java.io.IOException;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.locks.ReentrantLock;
 import org.jenkinsci.Symbol;
 import org.jenkinsci.plugins.workflow.steps.Step;
 import org.jenkinsci.plugins.workflow.steps.StepContext;
@@ -51,7 +53,7 @@ public final class PagerDutyV2Step extends Step {
     // this order and starts a new step on the first. A Set.of would reorder them every time Jenkins
     // starts.
     static final List<String> VALID_ACTIONS = List.of("trigger", "resolve");
-    static final List<String> VALID_SEVERITIES = List.of("critical", "error", "warning", "info");
+    static final List<String> VALID_SEVERITIES = PayloadBuilder.SEVERITIES;
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
@@ -113,17 +115,8 @@ public final class PagerDutyV2Step extends Step {
             if (run == null || listener == null || env == null) {
                 throw new IllegalStateException("Missing required Jenkins context (run/listener/env).");
             }
-
-            PagerDutyV2GlobalConfiguration cfg = PagerDutyV2GlobalConfiguration.get();
-            if (cfg.isDisabled()) {
-                listener.getLogger().println("[pagerduty-v2] PagerDuty is disabled in system configuration; skipping.");
-                return null;
-            }
-            Secret rkSecret = cfg.resolveRoutingKey();
-            if (rkSecret == null) {
-                listener.getLogger().println("[pagerduty-v2] No routing key credential configured; skipping.");
-                return null;
-            }
+            // Checked first, so that a mistyped step fails the build whether or not PagerDuty is
+            // turned on or configured at the moment.
             if (!VALID_ACTIONS.contains(action)) {
                 throw new IllegalArgumentException("Unsupported action: " + action + " (expected trigger|resolve)");
             }
@@ -132,52 +125,88 @@ public final class PagerDutyV2Step extends Step {
                         "Unsupported severity: " + severity + " (expected critical|error|warning|info)");
             }
 
-            String routingKey = rkSecret.getPlainText();
-            PagerDutyV2Client client = new PagerDutyV2Client(cfg.getEndpointUrl());
-
-            if ("trigger".equals(action)) {
-                // As with the post-build action: one incident at a time. A second trigger would open a
-                // second incident that only a second resolve could close.
-                PagerDutyV2RunAction alreadyOpen = PagerDutyV2Dispatcher.findMostRecentOpenAction(run);
-                if (alreadyOpen != null) {
-                    listener.getLogger()
-                            .println("[pagerduty-v2] Open incident already exists (dedup_key="
-                                    + alreadyOpen.getDedupKey() + "); not triggering again.");
-                    return null;
-                }
-
-                String dedupKey = PayloadBuilder.dedupKey(env);
-                Map<String, Object> payload = PayloadBuilder.buildPayload(env, severity);
-                Map<String, Object> body = PayloadBuilder.buildBody(routingKey, "trigger", dedupKey, payload);
-
-                client.postEvent(body);
-
-                String payloadJson = MAPPER.writeValueAsString(payload);
-                PagerDutyV2RunAction triggered = new PagerDutyV2RunAction(dedupKey, payloadJson);
-                run.addAction(triggered);
-                triggered.keepOwnerWhileOpen();
-                run.save();
-
-                listener.getLogger().println("[pagerduty-v2] Trigger sent (dedup_key=" + dedupKey + ")");
+            PagerDutyV2GlobalConfiguration cfg = PagerDutyV2GlobalConfiguration.get();
+            if (cfg.isDisabled()) {
+                listener.getLogger().println("[pagerduty-v2] PagerDuty is disabled in system configuration; skipping.");
                 return null;
             }
 
-            // resolve
+            PagerDutyV2Client client = new PagerDutyV2Client(cfg.getEndpointUrl());
+            // As in the post-build action: builds of a job that finish together take turns, and a
+            // Pipeline job runs concurrent builds unless told otherwise. Aborting a build that waits
+            // for its turn ends the wait.
+            ReentrantLock lock = PagerDutyV2Dispatcher.lockFor(run);
+            lock.lockInterruptibly();
+            try {
+                if ("trigger".equals(action)) {
+                    trigger(run, env, listener, cfg, client);
+                } else {
+                    resolve(run, listener, cfg, client);
+                }
+            } finally {
+                lock.unlock();
+            }
+            return null;
+        }
+
+        private void trigger(
+                Run<?, ?> run,
+                EnvVars env,
+                TaskListener listener,
+                PagerDutyV2GlobalConfiguration cfg,
+                PagerDutyV2Client client)
+                throws IOException {
+            Secret rkSecret = cfg.resolveRoutingKey();
+            if (rkSecret == null) {
+                listener.getLogger().println("[pagerduty-v2] No routing key credential configured; skipping.");
+                return;
+            }
+            // As with the post-build action: one incident at a time. A second trigger would open a
+            // second incident that only a second resolve could close.
+            PagerDutyV2RunAction alreadyOpen =
+                    PagerDutyV2Dispatcher.findMostRecentOpenAction(PagerDutyV2Dispatcher.newestBuildOf(run));
+            if (alreadyOpen != null) {
+                listener.getLogger()
+                        .println("[pagerduty-v2] Open incident already exists (dedup_key=" + alreadyOpen.getDedupKey()
+                                + "); not triggering again.");
+                return;
+            }
+
+            String dedupKey = PayloadBuilder.dedupKey(run);
+            Map<String, Object> payload = PayloadBuilder.buildPayload(env, severity);
+            Map<String, Object> body = PayloadBuilder.buildBody(rkSecret.getPlainText(), "trigger", dedupKey, payload);
+
+            client.postEvent(body);
+
+            String payloadJson = MAPPER.writeValueAsString(payload);
+            PagerDutyV2RunAction triggered = new PagerDutyV2RunAction(dedupKey, payloadJson);
+            run.addAction(triggered);
+            triggered.keepOwnerWhileOpen();
+            run.save();
+
+            listener.getLogger().println("[pagerduty-v2] Trigger sent (dedup_key=" + dedupKey + ")");
+        }
+
+        private static void resolve(
+                Run<?, ?> run, TaskListener listener, PagerDutyV2GlobalConfiguration cfg, PagerDutyV2Client client)
+                throws IOException {
             PagerDutyV2RunAction openAction = PagerDutyV2Dispatcher.findMostRecentOpenAction(run);
             if (openAction == null) {
                 listener.getLogger().println("[pagerduty-v2] No open incident found; nothing to resolve.");
-                return null;
+                return;
             }
 
             // The step triggers with the primary key only, but the resolve follows whatever key the
-            // incident's trigger recorded, exactly as the post-build action does.
-            Secret resolveKey = PagerDutyV2Dispatcher.routingKeyThatOpened(openAction, cfg);
+            // incident's trigger recorded, exactly as the post-build action does. So it needs that
+            // key, and not the primary one.
+            Secret resolveKey = PagerDutyV2Dispatcher.routingKeyThatOpened(openAction, cfg, false);
             if (resolveKey == null) {
                 PagerDutyV2Dispatcher.logResolveKeyMissing(openAction, listener);
-                return null;
+                return;
             }
             @SuppressWarnings("unchecked")
             Map<String, Object> storedPayload = MAPPER.readValue(openAction.getPayloadJson(), Map.class);
+            PayloadBuilder.removeCredentials(storedPayload);
             Map<String, Object> resolveBody = PayloadBuilder.buildBody(
                     resolveKey.getPlainText(), "resolve", openAction.getDedupKey(), storedPayload);
 
@@ -193,7 +222,6 @@ public final class PagerDutyV2Step extends Step {
             }
 
             listener.getLogger().println("[pagerduty-v2] Resolve sent (dedup_key=" + openAction.getDedupKey() + ")");
-            return null;
         }
     }
 

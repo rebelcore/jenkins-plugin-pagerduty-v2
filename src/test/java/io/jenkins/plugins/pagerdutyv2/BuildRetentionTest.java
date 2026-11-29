@@ -18,20 +18,27 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import hudson.FilePath;
 import hudson.Launcher;
 import hudson.model.AbstractBuild;
 import hudson.model.BuildListener;
 import hudson.model.FreeStyleBuild;
 import hudson.model.FreeStyleProject;
+import hudson.model.Job;
 import hudson.model.Result;
+import hudson.tasks.BuildTrigger;
 import hudson.tasks.Builder;
+import hudson.tasks.Fingerprinter;
 import hudson.tasks.LogRotator;
 import java.io.IOException;
+import java.lang.reflect.Field;
 import java.util.List;
 import java.util.Map;
+import jenkins.model.GlobalBuildDiscarderListener;
 import org.junit.jupiter.api.Test;
 import org.jvnet.hudson.test.FailureBuilder;
 import org.jvnet.hudson.test.JenkinsRule;
+import org.jvnet.hudson.test.TestBuilder;
 import org.jvnet.hudson.test.junit.jupiter.WithJenkins;
 
 /**
@@ -58,6 +65,10 @@ class BuildRetentionTest {
             FreeStyleBuild first = j.buildAndAssertStatus(Result.FAILURE, p);
             j.buildAndAssertStatus(Result.FAILURE, p);
             j.buildAndAssertStatus(Result.FAILURE, p);
+            // Build retention runs in the background once a build is finalized; without waiting,
+            // the build would still be there whether or not it was kept.
+            j.waitUntilNoActivity();
+            GlobalBuildDiscarderListener.await();
 
             assertEquals(1, api.events().size(), "one incident, however many failures follow");
             assertNotNull(p.getBuildByNumber(first.getNumber()), "the build holding the open incident is kept");
@@ -94,6 +105,49 @@ class BuildRetentionTest {
 
             assertEquals(2, api.events().size());
             assertTrue(first.isKeepLog(), "the plugin must not undo a keep it did not set");
+        }
+    }
+
+    @Test
+    void aBuildHeldOnlyForADownstreamJobGetsItsOwnMark(JenkinsRule j) throws Exception {
+        FreeStyleProject up = j.createFreeStyleProject("up");
+        FreeStyleProject down = j.createFreeStyleProject("down");
+        for (FreeStyleProject p : List.of(up, down)) {
+            p.getBuildersList().add(new WriteArtifact());
+            p.getPublishersList().add(new Fingerprinter("artifact.txt"));
+        }
+        up.getPublishersList().add(new BuildTrigger("down", Result.SUCCESS));
+        // "Keep the builds of its dependencies" has no public setter.
+        Field keepDependencies = Job.class.getDeclaredField("keepDependencies");
+        keepDependencies.setAccessible(true);
+        keepDependencies.setBoolean(down, true);
+        j.jenkins.rebuildDependencyGraph();
+        FreeStyleBuild upstream = j.buildAndAssertSuccess(up);
+        j.waitUntilNoActivity();
+        FreeStyleBuild downstream = down.getBuildByNumber(1);
+        assertTrue(upstream.isKeepLog() && !upstream.canToggleLogKeep(), "precondition: held only for down #1");
+
+        PagerDutyV2RunAction open = new PagerDutyV2RunAction("dedup", "{}");
+        upstream.addAction(open);
+        open.keepOwnerWhileOpen();
+        downstream.delete(); // what down's own build retention does in time
+
+        assertTrue(upstream.isKeepLog(), "the build holding an open incident is still kept");
+        open.stopKeepingOwner();
+        assertFalse(upstream.isKeepLog(), "and released once the incident is closed");
+    }
+
+    /** Writes the same bytes to artifact.txt in every job, so that both jobs fingerprint one file. */
+    static final class WriteArtifact extends TestBuilder {
+        @Override
+        public boolean perform(AbstractBuild<?, ?> build, Launcher launcher, BuildListener listener)
+                throws IOException, InterruptedException {
+            FilePath workspace = build.getWorkspace();
+            if (workspace == null) {
+                throw new IOException("no workspace");
+            }
+            workspace.child("artifact.txt").write("the same bytes in both jobs", "UTF-8");
+            return true;
         }
     }
 

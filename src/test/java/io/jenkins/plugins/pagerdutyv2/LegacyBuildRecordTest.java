@@ -58,6 +58,35 @@ class LegacyBuildRecordTest {
         assertFalse(onDisk.contains("triggerBodyJson"));
     }
 
+    @Test
+    void theBuildOfAnIncidentOpenedBefore120IsKeptOnceItLoads(JenkinsRule j) throws Exception {
+        FreeStyleProject p = j.createFreeStyleProject("legacy-open");
+        FreeStyleBuild open = j.buildAndAssertSuccess(p);
+        FreeStyleBuild resolved = j.buildAndAssertSuccess(p);
+        // What 1.1.0 wrote: no record of the integration, and the build was never kept.
+        open.addAction(legacyRecord(true));
+        open.save();
+        resolved.addAction(legacyRecord(false));
+        resolved.save();
+
+        j.jenkins.reload();
+        FreeStyleProject reloaded = j.jenkins.getItemByFullName("legacy-open", FreeStyleProject.class);
+
+        assertTrue(
+                reloaded.getBuildByNumber(open.getNumber()).isKeepLog(),
+                "build retention must not delete the only record of an open incident");
+        assertFalse(reloaded.getBuildByNumber(resolved.getNumber()).isKeepLog(), "a resolved incident needs nothing");
+    }
+
+    private static PagerDutyV2RunAction legacyRecord(boolean open) throws ReflectiveOperationException {
+        PagerDutyV2RunAction a = new PagerDutyV2RunAction("dk", "{}");
+        setField(a, "sandbox", null);
+        if (!open) {
+            a.markResolved();
+        }
+        return a;
+    }
+
     private static void setField(Object target, String name, Object value) throws ReflectiveOperationException {
         Field f = target.getClass().getDeclaredField(name);
         f.setAccessible(true);

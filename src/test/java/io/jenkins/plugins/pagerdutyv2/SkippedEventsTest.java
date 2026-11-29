@@ -14,15 +14,19 @@
 package io.jenkins.plugins.pagerdutyv2;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 
 import hudson.model.FreeStyleBuild;
 import hudson.model.FreeStyleProject;
 import hudson.model.Result;
 import java.io.IOException;
+import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.jvnet.hudson.test.FailureBuilder;
 import org.jvnet.hudson.test.JenkinsRule;
+import org.jvnet.hudson.test.UnstableBuilder;
 import org.jvnet.hudson.test.junit.jupiter.WithJenkins;
 
 /**
@@ -102,7 +106,7 @@ class SkippedEventsTest {
     }
 
     @Test
-    void anIncidentStaysOpenWhenResolvingIsTurnedOff(JenkinsRule j) throws Exception {
+    void anIncidentIsLeftToPagerDutyWhenResolvingIsTurnedOff(JenkinsRule j) throws Exception {
         try (FakeEventsApi api = new FakeEventsApi()) {
             api.configurePlugin("rk_test");
             FreeStyleProject p = failingProject(j, "svc");
@@ -111,11 +115,91 @@ class SkippedEventsTest {
             FreeStyleBuild failed = j.buildAndAssertStatus(Result.FAILURE, p);
             p.getBuildersList().clear();
             FreeStyleBuild green = j.buildAndAssertSuccess(p);
+            p.getBuildersList().add(new FailureBuilder());
+            FreeStyleBuild failedAgain = j.buildAndAssertStatus(Result.FAILURE, p);
 
-            assertEquals(1, api.events().size(), "the trigger only");
-            assertTrue(failed.getAction(PagerDutyV2RunAction.class).isOpen());
-            assertEquals("no-action", reason(green));
+            List<Map<String, Object>> events = api.events();
+            assertEquals(List.of("trigger", "trigger"), actions(events), "no resolve, and the next failure pages");
+            assertNotEquals(events.get(0).get("dedup_key"), events.get(1).get("dedup_key"));
+            assertEquals("left-to-pagerduty", reason(green));
+            j.assertLogContains("leaving the incident", green);
+            assertFalse(failed.getAction(PagerDutyV2RunAction.class).isOpen(), "no longer tracked");
+            assertFalse(failed.isKeepLog(), "released to build retention");
+            assertEquals("trigger", reason(failedAgain));
         }
+    }
+
+    @Test
+    void aJobThatDoesNotResolveKeepsItsIncidentUntilItIsGreenAgain(JenkinsRule j) throws Exception {
+        try (FakeEventsApi api = new FakeEventsApi()) {
+            api.configurePlugin("rk_test");
+            FreeStyleProject p = failingProject(j, "svc");
+            p.getPublishersList().get(PagerDutyV2Notifier.class).setResolveOnBackToNormal(false);
+
+            j.buildAndAssertStatus(Result.FAILURE, p);
+            p.getBuildersList().clear();
+            p.getBuildersList().add(new UnstableBuilder());
+            FreeStyleBuild unstable = j.buildAndAssertStatus(Result.UNSTABLE, p);
+            p.getBuildersList().clear();
+            p.getBuildersList().add(new FailureBuilder());
+            FreeStyleBuild failedAgain = j.buildAndAssertStatus(Result.FAILURE, p);
+
+            assertEquals(1, api.events().size(), "an UNSTABLE build between two failures is not a recovery");
+            assertEquals("no-action", reason(unstable));
+            assertEquals("open-incident-exists", reason(failedAgain));
+        }
+    }
+
+    @Test
+    void aJobThatAlertsOnSuccessAlertsAgainOnceABuildDidNotSucceed(JenkinsRule j) throws Exception {
+        try (FakeEventsApi api = new FakeEventsApi()) {
+            api.configurePlugin("rk_test");
+            FreeStyleProject p = failingProject(j, "svc");
+            PagerDutyV2Notifier n = p.getPublishersList().get(PagerDutyV2Notifier.class);
+            n.setTriggerOnSuccess(true);
+            n.setTriggerOnFailure(false);
+            p.getBuildersList().clear();
+
+            FreeStyleBuild first = j.buildAndAssertSuccess(p);
+            FreeStyleBuild second = j.buildAndAssertSuccess(p);
+            p.getBuildersList().add(new FailureBuilder());
+            FreeStyleBuild failed = j.buildAndAssertStatus(Result.FAILURE, p);
+            p.getBuildersList().clear();
+            j.buildAndAssertSuccess(p);
+
+            assertEquals(List.of("trigger", "trigger"), actions(api.events()));
+            assertEquals("open-incident-exists", reason(second), "one incident for one run of green builds");
+            assertEquals("left-to-pagerduty", reason(failed));
+            assertFalse(first.isKeepLog());
+        }
+    }
+
+    @Test
+    void aResolvingJobKeepsItsIncidentThroughABuildThatNeitherTriggersNorResolves(JenkinsRule j) throws Exception {
+        try (FakeEventsApi api = new FakeEventsApi()) {
+            api.configurePlugin("rk_test");
+            FreeStyleProject p = failingProject(j, "svc");
+
+            j.buildAndAssertStatus(Result.FAILURE, p);
+            p.getBuildersList().clear();
+            p.getBuildersList().add(new UnstableBuilder());
+            FreeStyleBuild unstable = j.buildAndAssertStatus(Result.UNSTABLE, p);
+            p.getBuildersList().clear();
+            p.getBuildersList().add(new FailureBuilder());
+            FreeStyleBuild failedAgain = j.buildAndAssertStatus(Result.FAILURE, p);
+            p.getBuildersList().clear();
+            j.buildAndAssertSuccess(p);
+
+            List<Map<String, Object>> events = api.events();
+            assertEquals(List.of("trigger", "resolve"), actions(events), "one incident, resolved once green");
+            assertEquals(events.get(0).get("dedup_key"), events.get(1).get("dedup_key"));
+            assertEquals("no-action", reason(unstable));
+            assertEquals("open-incident-exists", reason(failedAgain));
+        }
+    }
+
+    private static List<Object> actions(List<Map<String, Object>> events) {
+        return events.stream().map(e -> e.get("event_action")).toList();
     }
 
     private static FreeStyleProject failingProject(JenkinsRule j, String service) throws IOException {

@@ -1,9 +1,17 @@
 <?jelly escape-by-default='true'?>
 <j:jelly xmlns:j="jelly:core" xmlns:f="/lib/form">
 
-  <j:if test="${descriptor.hasSandboxRoutingKeyConfigured()}">
+  <!-- Also shown while the job is in sandbox mode but no sandbox key is configured: a form
+       without the field would turn sandbox mode off when the job is saved, and the job would
+       then page the primary integration once the sandbox key is configured again. -->
+  <j:if test="${descriptor.hasSandboxRoutingKeyConfigured() or instance.sandboxMode}">
     <f:entry title="Sandbox Mode" field="sandboxMode">
       <f:checkbox />
+      <j:if test="${!descriptor.hasSandboxRoutingKeyConfigured()}">
+        <f:description>
+          No sandbox routing key is configured in System Configuration, so this job's events use the primary routing key.
+        </f:description>
+      </j:if>
     </f:entry>
   </j:if>
 

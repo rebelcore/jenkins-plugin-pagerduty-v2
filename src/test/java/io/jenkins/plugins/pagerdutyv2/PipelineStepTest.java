@@ -15,9 +15,11 @@ package io.jenkins.plugins.pagerdutyv2;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import hudson.model.Result;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import org.jenkinsci.plugins.workflow.cps.CpsFlowDefinition;
@@ -54,6 +56,101 @@ class PipelineStepTest {
             assertEquals("resolve", events.get(1).get("event_action"));
             assertEquals(events.get(0).get("dedup_key"), events.get(1).get("dedup_key"));
             assertFalse(first.getAction(PagerDutyV2RunAction.class).isOpen());
+        }
+    }
+
+    @Test
+    void aSecondTriggerInOneBuildCanStillBeResolved(JenkinsRule j) throws Exception {
+        try (FakeEventsApi api = new FakeEventsApi()) {
+            api.configurePlugin("rk_test");
+            WorkflowJob job = j.createProject(WorkflowJob.class, "retrigger");
+            job.setDefinition(new CpsFlowDefinition(
+                    "pagerDutyV2(action: 'trigger'); pagerDutyV2(action: 'resolve'); pagerDutyV2(action: 'trigger')",
+                    true));
+            WorkflowRun first = j.buildAndAssertSuccess(job);
+            job.setDefinition(new CpsFlowDefinition("pagerDutyV2(action: 'resolve')", true));
+            WorkflowRun second = j.buildAndAssertSuccess(job);
+
+            List<Map<String, Object>> events = api.events();
+            assertEquals(
+                    List.of("trigger", "resolve", "trigger", "resolve"),
+                    events.stream().map(e -> e.get("event_action")).toList());
+            j.assertLogContains("Resolve sent", second);
+            assertFalse(first.isKeepLog(), "nothing is open any more");
+        }
+    }
+
+    @Test
+    void aPipelineCannotSendAnotherJobsDedupKey(JenkinsRule j) throws Exception {
+        try (FakeEventsApi api = new FakeEventsApi()) {
+            api.configurePlugin("rk_test");
+            WorkflowJob victim = j.createProject(WorkflowJob.class, "victim");
+            victim.setDefinition(new CpsFlowDefinition("pagerDutyV2(action: 'trigger')", true));
+            WorkflowRun victimRun = j.buildAndAssertSuccess(victim);
+            WorkflowJob other = j.createProject(WorkflowJob.class, "other");
+            other.setDefinition(new CpsFlowDefinition(
+                    "env.JOB_NAME = 'victim'; env.BUILD_NUMBER = '1'; pagerDutyV2(action: 'trigger')", true));
+            WorkflowRun otherRun = j.buildAndAssertSuccess(other);
+
+            List<Map<String, Object>> events = api.events();
+            assertEquals(2, events.size(), "a second incident, not a duplicate of the victim's");
+            assertEquals(PayloadBuilder.dedupKey(victimRun), events.get(0).get("dedup_key"));
+            assertEquals(PayloadBuilder.dedupKey(otherRun), events.get(1).get("dedup_key"));
+            assertNotEquals(events.get(0).get("dedup_key"), events.get(1).get("dedup_key"));
+        }
+    }
+
+    @Test
+    void twoBuildsFailingTogetherOpenOneIncident(JenkinsRule j) throws Exception {
+        try (FakeEventsApi api = new FakeEventsApi()) {
+            api.configurePlugin("rk_test");
+            // Slow enough that the second build reaches its step while the first one's is sending.
+            api.respondAfter(Duration.ofSeconds(3));
+            WorkflowJob job = j.createProject(WorkflowJob.class, "concurrent");
+            job.setDefinition(new CpsFlowDefinition("pagerDutyV2(action: 'trigger')", true));
+
+            WorkflowRun first = job.scheduleBuild2(0).waitForStart();
+            WorkflowRun second = job.scheduleBuild2(0).waitForStart();
+            j.assertBuildStatusSuccess(j.waitForCompletion(first));
+            j.assertBuildStatusSuccess(j.waitForCompletion(second));
+
+            assertEquals(1, api.events().size(), "one outage, one page");
+            // Whichever build reached its step second saw the other's incident.
+            assertTrue(JenkinsRule.getLog(first).contains("Open incident already exists")
+                    != JenkinsRule.getLog(second).contains("Open incident already exists"));
+        }
+    }
+
+    @Test
+    void aMistypedStepFailsTheBuildEvenWhilePagerDutyIsOff(JenkinsRule j) throws Exception {
+        PagerDutyV2GlobalConfiguration.get().setDisabled(true);
+        WorkflowJob job = j.createProject(WorkflowJob.class, "mistyped");
+        job.setDefinition(new CpsFlowDefinition("pagerDutyV2(action: 'resovle')", true));
+
+        j.assertLogContains("Unsupported action: resovle", j.buildAndAssertStatus(Result.FAILURE, job));
+    }
+
+    @Test
+    void aResolveNeedsOnlyTheKeyThatOpenedTheIncident(JenkinsRule j) throws Exception {
+        try (FakeEventsApi api = new FakeEventsApi()) {
+            // A sandbox key, and no primary key at all.
+            FakeEventsApi.addSecretText("pd-sandbox-key", "rk_sandbox");
+            PagerDutyV2GlobalConfiguration cfg = PagerDutyV2GlobalConfiguration.get();
+            cfg.setEndpointUrl(api.url());
+            cfg.setSandboxRoutingKeyCredentialId("pd-sandbox-key");
+            WorkflowJob job = j.createProject(WorkflowJob.class, "sandbox-only");
+            job.setDefinition(new CpsFlowDefinition("pagerDutyV2(action: 'resolve')", true));
+            WorkflowRun first = j.buildAndAssertSuccess(job);
+            // An incident a Pipeline opened in the sandbox integration with pagerDutyV2Notifier.
+            first.addAction(new PagerDutyV2RunAction("dedup-sandbox", "{}", true));
+            first.save();
+
+            j.buildAndAssertSuccess(job);
+
+            List<Map<String, Object>> events = api.events();
+            assertEquals(1, events.size());
+            assertEquals("resolve", events.get(0).get("event_action"));
+            assertEquals("rk_sandbox", events.get(0).get("routing_key"));
         }
     }
 

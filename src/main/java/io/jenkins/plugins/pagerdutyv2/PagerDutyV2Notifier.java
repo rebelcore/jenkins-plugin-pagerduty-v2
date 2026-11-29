@@ -30,6 +30,7 @@ import hudson.util.FormValidation;
 import hudson.util.ListBoxModel;
 import java.io.IOException;
 import java.util.List;
+import java.util.Locale;
 import jenkins.model.Jenkins;
 import jenkins.tasks.SimpleBuildStep;
 import net.sf.json.JSONObject;
@@ -58,17 +59,22 @@ public final class PagerDutyV2Notifier extends Notifier implements SimpleBuildSt
     /** If true, use the sandbox routing key configured in global settings (when defined). */
     private boolean sandboxMode = false;
 
-    private int consecutiveBuildsBeforeTrigger = 1;
+    // The settings whose default is not Java's own are boxed. XStream does not run field
+    // initialisers, so a config.xml written by hand or by a tool without one of these elements
+    // would otherwise load it as false or 0: a job that never alerts on failure, never resolves,
+    // or sends an empty log tail. A missing element loads as null, and the getter supplies the
+    // default instead. The element names, and so every saved job, stay the same.
+    private Integer consecutiveBuildsBeforeTrigger = 1;
     private boolean triggerOnSuccess = false;
-    private boolean triggerOnFailure = true;
+    private Boolean triggerOnFailure = true;
     private boolean triggerOnUnstable = false;
     private boolean triggerOnAbort = false;
     private boolean triggerOnNotBuilt = false;
-    private boolean resolveOnBackToNormal = true;
+    private Boolean resolveOnBackToNormal = true;
 
     // Optional: include a tail of the console log in trigger events
     private boolean includeConsoleLogTail = false;
-    private int consoleLogTailLines = 200;
+    private Integer consoleLogTailLines = 200;
 
     // Optional: override the PagerDuty event summary
     private boolean useCustomSummary = false;
@@ -78,15 +84,19 @@ public final class PagerDutyV2Notifier extends Notifier implements SimpleBuildSt
     public PagerDutyV2Notifier() {}
 
     public @NonNull String getSeverityOnFailure() {
-        // XStream does not run field initialisers, so a config.xml written by hand or by a tool
-        // without this element loads it as null, and PagerDuty rejects a trigger with no severity.
-        return severityOnFailure == null || severityOnFailure.isBlank() ? "error" : severityOnFailure;
+        // PagerDuty refuses a trigger without one of its four severities, spelled exactly as it
+        // spells them. XStream does not run field initialisers, so a config.xml written by hand or
+        // by a tool without this element loads it as null, and Job DSL, JCasC and a Pipeline can
+        // set any text at all. Anything that is not one of the four triggers at error instead of
+        // never opening an incident.
+        String s = severityOnFailure == null ? "" : severityOnFailure.trim().toLowerCase(Locale.ROOT);
+        return PayloadBuilder.SEVERITIES.contains(s) ? s : "error";
     }
 
     @DataBoundSetter
     public void setSeverityOnFailure(String severityOnFailure) {
         if (severityOnFailure != null && !severityOnFailure.isBlank()) {
-            this.severityOnFailure = severityOnFailure.trim();
+            this.severityOnFailure = severityOnFailure.trim().toLowerCase(Locale.ROOT);
         }
     }
 
@@ -118,7 +128,7 @@ public final class PagerDutyV2Notifier extends Notifier implements SimpleBuildSt
     }
 
     public int getConsecutiveBuildsBeforeTrigger() {
-        return consecutiveBuildsBeforeTrigger;
+        return consecutiveBuildsBeforeTrigger == null ? 1 : Math.max(1, consecutiveBuildsBeforeTrigger);
     }
 
     @DataBoundSetter
@@ -136,7 +146,7 @@ public final class PagerDutyV2Notifier extends Notifier implements SimpleBuildSt
     }
 
     public boolean isTriggerOnFailure() {
-        return triggerOnFailure;
+        return triggerOnFailure == null || triggerOnFailure;
     }
 
     @DataBoundSetter
@@ -172,7 +182,7 @@ public final class PagerDutyV2Notifier extends Notifier implements SimpleBuildSt
     }
 
     public boolean isResolveOnBackToNormal() {
-        return resolveOnBackToNormal;
+        return resolveOnBackToNormal == null || resolveOnBackToNormal;
     }
 
     public boolean isIncludeConsoleLogTail() {
@@ -185,7 +195,7 @@ public final class PagerDutyV2Notifier extends Notifier implements SimpleBuildSt
     }
 
     public int getConsoleLogTailLines() {
-        return consoleLogTailLines;
+        return consoleLogTailLines == null ? 200 : Math.max(1, consoleLogTailLines);
     }
 
     @DataBoundSetter
@@ -310,14 +320,15 @@ public final class PagerDutyV2Notifier extends Notifier implements SimpleBuildSt
 
         public ListBoxModel doFillSeverityOnFailureItems(@QueryParameter String severityOnFailure) {
             String current =
-                    (severityOnFailure == null || severityOnFailure.isBlank()) ? "error" : severityOnFailure.trim();
+                    severityOnFailure == null ? "" : severityOnFailure.trim().toLowerCase(Locale.ROOT);
+            if (!PayloadBuilder.SEVERITIES.contains(current)) {
+                current = "error";
+            }
 
             ListBoxModel m = new ListBoxModel();
-            m.add(new ListBoxModel.Option("critical", "critical", "critical".equals(current)));
-            m.add(new ListBoxModel.Option("error", "error", "error".equals(current)));
-            m.add(new ListBoxModel.Option("warning", "warning", "warning".equals(current)));
-            m.add(new ListBoxModel.Option("info", "info", "info".equals(current)));
-
+            for (String s : PayloadBuilder.SEVERITIES) {
+                m.add(new ListBoxModel.Option(s, s, s.equals(current)));
+            }
             return m;
         }
 
@@ -331,10 +342,22 @@ public final class PagerDutyV2Notifier extends Notifier implements SimpleBuildSt
             return PagerDutyV2GlobalConfiguration.get().hasSandboxRoutingKeyConfigured();
         }
 
-        /** Service dropdown populated from global configuration when defined. */
-        public ListBoxModel doFillServiceItems(@QueryParameter String service) {
-            List<String> choices = PagerDutyV2GlobalConfiguration.get().getServiceChoices();
+        /**
+         * Service dropdown populated from global configuration when defined. The list is the
+         * administrators' configuration, so it is shown in the context of a job that the user can
+         * see, such as its configuration page or its Pipeline Syntax page, and outside one only to
+         * an administrator. Anyone else with Overall/Read sees just the current value.
+         */
+        @RequirePOST
+        public ListBoxModel doFillServiceItems(@AncestorInPath Item item, @QueryParameter String service) {
             ListBoxModel m = new ListBoxModel();
+            if (!canSeeServiceList(item)) {
+                if (service != null && !service.isBlank()) {
+                    m.add(service, service);
+                }
+                return m;
+            }
+            List<String> choices = PagerDutyV2GlobalConfiguration.get().getServiceChoices();
 
             m.add("-- select a service --", "");
 
@@ -399,6 +422,15 @@ public final class PagerDutyV2Notifier extends Notifier implements SimpleBuildSt
             } else {
                 Jenkins.get().checkPermission(Jenkins.ADMINISTER);
             }
+        }
+
+        /**
+         * Whether the service list may be shown. Item/Read rather than Configure, because Pipeline
+         * authors, of multibranch jobs especially, write {@code pagerDutyV2Notifier} calls in jobs
+         * they cannot configure.
+         */
+        private static boolean canSeeServiceList(@CheckForNull Item item) {
+            return item != null ? item.hasPermission(Item.READ) : Jenkins.get().hasPermission(Jenkins.ADMINISTER);
         }
 
         @Override

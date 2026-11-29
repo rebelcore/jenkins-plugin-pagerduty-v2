@@ -19,6 +19,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import hudson.model.FreeStyleBuild;
 import hudson.model.FreeStyleProject;
 import hudson.model.Result;
+import java.lang.reflect.Field;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
@@ -64,6 +65,30 @@ class SandboxRoutingKeyTest {
             assertEquals(1, api.events().size(), "no resolve can reach the incident's integration");
             assertTrue(first.getAction(PagerDutyV2RunAction.class).isOpen());
             j.assertLogContains("not resolving", green);
+        }
+    }
+
+    @Test
+    void anIncidentOpenedBefore120IsResolvedWithTheJobsSandboxSetting(JenkinsRule j) throws Exception {
+        try (FakeEventsApi api = new FakeEventsApi()) {
+            FreeStyleProject p = sandboxProject(j, api);
+            p.getBuildersList().clear();
+            FreeStyleBuild first = j.buildAndAssertSuccess(p);
+            // 1.1.0 chose the key from the job's sandbox setting and did not record its choice.
+            PagerDutyV2RunAction legacy = new PagerDutyV2RunAction("dedup-110", "{}");
+            Field sandbox = PagerDutyV2RunAction.class.getDeclaredField("sandbox");
+            sandbox.setAccessible(true);
+            sandbox.set(legacy, null);
+            first.addAction(legacy);
+            first.save();
+
+            j.buildAndAssertSuccess(p);
+
+            List<Map<String, Object>> events = api.events();
+            assertEquals(1, events.size());
+            assertEquals("resolve", events.get(0).get("event_action"));
+            assertEquals("dedup-110", events.get(0).get("dedup_key"));
+            assertEquals("rk_sandbox", events.get(0).get("routing_key"), "the integration 1.1.0 sent the trigger to");
         }
     }
 

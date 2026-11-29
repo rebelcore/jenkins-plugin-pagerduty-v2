@@ -109,6 +109,8 @@ Enable **Use custom summary** to provide a custom summary string. If blank, the 
 #### Severity (trigger events)
 
 Select one of `critical`, `error`, `warning`, `info`. This sets `payload.severity`.
+Set from Job DSL, JCasC, a Pipeline or `config.xml`, the value is lower-cased, and
+anything else triggers at `error`: PagerDuty refuses any other severity.
 
 #### Console log tail (optional)
 
@@ -143,16 +145,26 @@ If an open incident already exists and a trigger condition happens again, the pl
 
 - `[pagerduty-v2] Open incident already exists ...; not triggering again.`
 
+If it is disabled, or if the job triggers on `SUCCESS`, the job never resolves
+its incidents. The plugin then stops tracking an incident once the job is back
+to normal, at its next `SUCCESS` or, for a job that triggers on `SUCCESS`, at its
+next build that does not trigger, and leaves it to be resolved in PagerDuty, so
+the next trigger opens a new one. It logs:
+
+- `[pagerduty-v2] This job does not resolve its incidents; leaving the incident ... to PagerDuty, so the next trigger opens a new one.`
+
 While an incident is open, the build that triggered it is marked **Keep this build
 forever**, because that build is the only record of the incident: if build
-retention deleted it, the incident could never be resolved. The mark is removed
-when the incident is resolved, unless the build was already kept.
+retention deleted it, the incident could never be resolved. In a matrix job the
+matrix build is kept as well, because retention deletes a configuration's build
+together with it. The mark is removed when the incident is resolved, or no
+longer tracked, unless the build was already kept.
 
 #### Agent-disconnect resilience
 
 When an agent disconnects mid-build, the build has no workspace by the time its post-build actions run. This post-build action does not need one, so it still runs and sends the event from the controller. As a further fallback, a controller-side `RunListener` fires after every freestyle build's final state is recorded and dispatches the same trigger/resolve logic if the post-build action did not run at all. The two paths coordinate through a `PagerDutyV2HandledAction` marker on the build so a single build never produces two events.
 
-This applies to freestyle / matrix jobs only. Pipeline authors who need disconnect resilience should wrap their build in `catchError` or use `post { failure { pagerDutyV2(action: 'trigger') } }`, since the pipeline step is opt-in by design.
+This applies to freestyle / matrix jobs only. Pipeline authors who need disconnect resilience should wrap their build in `catchError` or use `post { failure { pagerDutyV2(action: 'trigger') } success { pagerDutyV2(action: 'resolve') } }`, since the pipeline step is opt-in by design. Keep the resolve: the step does not trigger while an earlier trigger of the job is unresolved.
 
 ### Pipeline
 
@@ -194,13 +206,22 @@ The pipeline step accepts only `action` (`trigger` or `resolve`) and `severity`
 (used only for trigger); it does not take `service` or `tags`. It sends the
 base payload built from Jenkins environment variables.
 
+The post-build action can also be called from a Pipeline, as
+`pagerDutyV2Notifier(service: 'svc-a', ...)`, for its service, tags and summary
+settings. It decides from the build's result, which a Pipeline has only once
+something sets it: call it from a Declarative `post` section, or set
+`currentBuild.result` before calling it in a Scripted Pipeline. Without a result
+it sends nothing and logs `[pagerduty-v2] The build has no result yet, so there is nothing to send.`
+
 ### How trigger and resolve work
 
 #### Dedup key
 
 The `dedup_key` is a SHA-256 hash of `JOB_NAME#BUILD_NUMBER`: a 64-character
 lowercase hex string, stable for the build's lifecycle and reproducible in
-tests.
+tests. The job's full name and the build's number are read from the build
+itself, not from those environment variables, which a build parameter or
+`withEnv` can override to reach another job's incident.
 
 #### Payload replay
 
@@ -259,7 +280,7 @@ The request body looks like this:
 Notes:
 
 - `payload.component` is set from the job's **Service** value (Freestyle notifier).
-- `custom_details.git_url` and `custom_details.git_branch` are included only if the environment variables exist.
+- `custom_details.git_url` and `custom_details.git_branch` are included only if the environment variables exist. Any user name, password or token in the repository URL is removed from `git_url`.
 - `custom_details.executor_disconnected` and `custom_details.failure_reason=executor_disconnected` are included when remoting disconnect signatures are detected in recent build log lines.
 - `console_log_tail` is only included when enabled and the build is not `SUCCESS`.
 - Payload size limits are set by PagerDuty. The console log tail is truncated
@@ -283,6 +304,8 @@ Notes:
 Transient errors (429 and 5xx) are retried with exponential backoff, up to 4
 attempts. If PagerDuty still responds with a non-2xx status, the plugin throws
 an `IOException` including the HTTP code and a snippet of the response body.
+Redirects are not followed: an endpoint that answers with one fails the same
+way, so the event and its routing key are never sent anywhere else.
 
 Common causes:
 

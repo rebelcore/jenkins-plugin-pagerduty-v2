@@ -64,6 +64,44 @@ class PagerDutyV2NotifierTest {
     }
 
     @Test
+    void settingsLeftOutOfConfigXmlTakeTheirDefaults() {
+        // A job written by hand or by a tool with only its service. Without the defaults, it would
+        // never alert on failure, never resolve, and send an empty console log tail.
+        PagerDutyV2Notifier n = (PagerDutyV2Notifier) new XStream2()
+                .fromXML("<io.jenkins.plugins.pagerdutyv2.PagerDutyV2Notifier>"
+                        + "<service>svc</service>"
+                        + "</io.jenkins.plugins.pagerdutyv2.PagerDutyV2Notifier>");
+
+        assertTrue(n.isTriggerOnFailure());
+        assertTrue(n.isResolveOnBackToNormal());
+        assertEquals(1, n.getConsecutiveBuildsBeforeTrigger());
+        assertEquals(200, n.getConsoleLogTailLines());
+        assertFalse(n.isTriggerOnSuccess());
+    }
+
+    @Test
+    void settingsSavedInConfigXmlAreReadAsSaved() {
+        PagerDutyV2Notifier n = (PagerDutyV2Notifier) new XStream2()
+                .fromXML("<io.jenkins.plugins.pagerdutyv2.PagerDutyV2Notifier>"
+                        + "<consecutiveBuildsBeforeTrigger>3</consecutiveBuildsBeforeTrigger>"
+                        + "<triggerOnFailure>false</triggerOnFailure>"
+                        + "<resolveOnBackToNormal>false</resolveOnBackToNormal>"
+                        + "<consoleLogTailLines>50</consoleLogTailLines>"
+                        + "</io.jenkins.plugins.pagerdutyv2.PagerDutyV2Notifier>");
+        String saved = new XStream2().toXML(new PagerDutyV2Notifier());
+
+        assertFalse(n.isTriggerOnFailure());
+        assertFalse(n.isResolveOnBackToNormal());
+        assertEquals(3, n.getConsecutiveBuildsBeforeTrigger());
+        assertEquals(50, n.getConsoleLogTailLines());
+        // The elements keep their names, so jobs saved by earlier versions still load.
+        assertTrue(saved.contains("<triggerOnFailure>true</triggerOnFailure>"), saved);
+        assertTrue(saved.contains("<resolveOnBackToNormal>true</resolveOnBackToNormal>"), saved);
+        assertTrue(saved.contains("<consoleLogTailLines>200</consoleLogTailLines>"), saved);
+        assertTrue(saved.contains("<consecutiveBuildsBeforeTrigger>1</consecutiveBuildsBeforeTrigger>"), saved);
+    }
+
+    @Test
     void textSettingsAreTrimmedAndNeverNull() {
         PagerDutyV2Notifier n = new PagerDutyV2Notifier();
         n.setService("  svc-a ");
@@ -92,6 +130,23 @@ class PagerDutyV2NotifierTest {
         n.setSeverityOnFailure(null);
 
         assertEquals("critical", n.getSeverityOnFailure());
+    }
+
+    @Test
+    void aSeverityPagerDutyWouldRefuseIsNotSent() {
+        // PagerDuty compares severities case-sensitively and refuses a trigger with any other value.
+        PagerDutyV2Notifier n = new PagerDutyV2Notifier();
+        n.setSeverityOnFailure(" Critical ");
+        assertEquals("critical", n.getSeverityOnFailure());
+
+        n.setSeverityOnFailure("high");
+        assertEquals("error", n.getSeverityOnFailure(), "triggers at error rather than not at all");
+
+        PagerDutyV2Notifier fromXml = (PagerDutyV2Notifier) new XStream2()
+                .fromXML("<io.jenkins.plugins.pagerdutyv2.PagerDutyV2Notifier>"
+                        + "<severityOnFailure>WARNING</severityOnFailure>"
+                        + "</io.jenkins.plugins.pagerdutyv2.PagerDutyV2Notifier>");
+        assertEquals("warning", fromXml.getSeverityOnFailure());
     }
 
     @Test
