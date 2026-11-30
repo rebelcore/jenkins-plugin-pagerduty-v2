@@ -363,7 +363,11 @@
         <artifactId>maven-checkstyle-plugin</artifactId>
         <version>3.6.0</version>
         <configuration>
-          <configLocation>config/checkstyle/checkstyle.xml</configLocation>
+          <!-- Absolute, because Checkstyle resolves a relative path against
+               the directory of the project's POM file, and from
+               process-resources on that is target/, where flatten-maven-plugin
+               writes the POM it swaps in. -->
+          <configLocation>${project.basedir}/config/checkstyle/checkstyle.xml</configLocation>
           <!-- src/ only. Generated sources (the Jenkins parent writes an
                InjectedTest into target/) are not ours to lint. -->
           <sourceDirectories>
