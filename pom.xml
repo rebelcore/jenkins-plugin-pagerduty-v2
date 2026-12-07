@@ -76,7 +76,7 @@
 
     <!-- Shared by every Rebel Media Java project, Fabric mods included. -->
     <palantir-java-format.version>2.98.0</palantir-java-format.version>
-    <checkstyle.version>14.4.0</checkstyle.version>
+    <checkstyle.version>14.5.0</checkstyle.version>
 
     <!-- The oldest Jenkins LTS this plugin supports. It decides the Java
          release the plugin is compiled for (the parent reads it from
@@ -231,7 +231,7 @@
       <plugin>
         <groupId>org.codehaus.mojo</groupId>
         <artifactId>flatten-maven-plugin</artifactId>
-        <version>1.10.0</version>
+        <version>1.10.1</version>
         <configuration>
           <flattenMode>resolveCiFriendliesOnly</flattenMode>
           <updatePomFile>true</updatePomFile>
