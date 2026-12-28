@@ -117,7 +117,7 @@ jobs:
       # -rc release without its files for good. So every release is created as
       # a draft, and the next step publishes it once its files are attached.
       - id: draft
-        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
+        uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0
         with:
           files: dist/*
           body_path: ${{ runner.temp }}/release-notes.md
